@@ -101,6 +101,11 @@ class FullTerminalAppTest(TerminalTestCase):
         self.read_until("twoSum returned \\[0, 1\\]")
         os.write(self.terminal, b"G")
         self.read_until("Return value")
+        # Another view, moving around, and back.
+        os.write(self.terminal, b"v")
+        self.read_until("Objects")
+        os.write(self.terminal, b"jkvhjklp")
+        self.read_until("Frames and objects")
         self.assert_quits()
 
     def test_files(self):

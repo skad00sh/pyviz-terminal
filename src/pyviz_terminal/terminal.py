@@ -3,8 +3,10 @@
 The render_* functions turn a step into lines of text without touching the
 screen. A line is a list of (text, style) pairs; STYLES lists the styles.
 
-Objects are numbered, and "→#3" points to object 3. Linked lists, trees and
-grids are drawn as such, with the names of the variables pointing at them.
+There are two views of the frames and objects. The diagram (see diagram.py)
+has boxes and arrows. The list is more compact: objects are numbered, "→#3"
+points to object 3, and linked lists, trees and grids are drawn as such, with
+the names of the variables pointing at them.
 """
 
 import argparse
@@ -12,14 +14,15 @@ import curses
 import locale
 import os
 import sys
-import unicodedata
 
 from pyviz_terminal.app import clamp
+from pyviz_terminal.diagram import Diagram, grid_rows
 from pyviz_terminal.leetcode import InputError, trace_problem
+from pyviz_terminal.text import clean, cut_line, flow, line_width, text_width
 
 # Links that lead back or across, so they do not define a list or tree.
 SIDE_LINKS = {"prev", "previous", "parent", "random"}
-KEYS = "←/→ step   PgUp/PgDn 10 steps   Home/End first/last   j/k scroll   q quit"
+KEYS = "←/→ step  PgUp/PgDn 10 steps  Home/End  h/j/k/l move  v change view  q quit"
 MIN_HEIGHT, MIN_WIDTH = 12, 40
 MAX_WAITING = 5  # Waiting calls to show, so that the objects stay in view.
 
@@ -34,76 +37,9 @@ STYLES = {
     "result": (curses.COLOR_YELLOW, curses.A_BOLD),
     "current": (None, curses.A_REVERSE),
 }
-ASCII = str.maketrans("→⇄│├└─·…←◂", ">=||`-..<<")
-
-
-# Text
-
-
-def clean(text):
-    """Make text safe to draw: no tabs, control characters or surrogates."""
-    text = text.expandtabs(4).encode("utf-8", "replace").decode("utf-8")
-    return "".join(c if c.isprintable() else "?" for c in text)
-
-
-def char_width(char):
-    if unicodedata.combining(char):
-        return 0
-    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
-
-
-def text_width(text):
-    return sum(map(char_width, text))
-
-
-def line_width(line):
-    return sum(text_width(text) for text, _ in line)
-
-
-def cut_line(line, width):
-    """Shorten a line to fit, ending it with "…" if anything is lost."""
-    if line_width(line) <= width:
-        return line
-    result = []
-    left = width - 1
-    for text, style in line:
-        kept = ""
-        for char in text:
-            if char_width(char) > left:
-                return result + [(kept + "…", style)]
-            kept += char
-            left -= char_width(char)
-        result.append((text, style))
-    return result
-
-
-def flow(cells, width):
-    """Lay out cells from left to right in as many rows as needed.
-
-    A cell is a pair of lines, drawn above each other. Rows without anything
-    in the second line take only one line.
-    """
-    rows = [[]]
-    used = 0
-    for top, bottom in cells:
-        size = max(line_width(top), line_width(bottom))
-        if rows[-1] and used + size > width:
-            rows.append([])
-            used = 0
-        rows[-1].append((top, bottom, size))
-        used += size
-
-    lines = []
-    for row in rows:
-        for part in (0, 1):
-            if part and not any(cell[1] for cell in row):
-                continue
-            line = []
-            for cell in row:
-                space = cell[2] - line_width(cell[part])
-                line += cell[part] + [(" " * space, "")]
-            lines.append(line)
-    return lines
+ASCII = str.maketrans(
+    "→⇄·…←◂●▶◀▲▼─┄│┆┌┐└┘├┤┬┴┼", ">=..<<*><^v--||+++++++++"
+)
 
 
 # Objects
@@ -181,20 +117,6 @@ class ObjectsView:
             line.append((f" ◂ {self.names(object_id)}", "variable"))
         return line
 
-    def grid_rows(self, entry):
-        """Ids of the rows, if this is a list of lists of plain values."""
-        if entry["kind"] != "sequence" or not entry["items"]:
-            return []
-        rows = [value.get("ref") for _, value in entry["items"]]
-        if None in rows or len(set(rows)) < len(rows):
-            return []
-        for row in rows:
-            if self.heap[row]["kind"] != "sequence" or any(
-                "ref" in value for _, value in self.heap[row]["items"]
-            ):
-                return []
-        return rows
-
     def inner_objects(self, object_id):
         """Ids of the objects that are drawn as part of this one."""
         entry = self.heap[object_id]
@@ -209,7 +131,7 @@ class ObjectsView:
                 for name in links
                 if "ref" in fields.get(name, ())
             ]
-        return self.grid_rows(entry)
+        return grid_rows(self.heap, entry)
 
     def lines(self):
         ids = sorted(self.heap, key=self.number)
@@ -232,7 +154,7 @@ class ObjectsView:
             return self.draw_chain(object_id)
         if entry["type"] in self.run.child_links:
             return self.draw_tree(object_id)
-        rows = self.grid_rows(entry)
+        rows = grid_rows(self.heap, entry)
         if rows and not self.drawn.intersection(rows):
             return self.draw_grid(object_id, rows)
         return self.draw_simple(object_id)
@@ -518,30 +440,43 @@ class Screen:
         return scroll
 
 
-def plan_areas(height, width, has_output):
+def plan_areas(height, width, has_output, is_diagram):
     """Split the screen: (y, x, height, width) of each panel.
 
-    Wide screens get the code on the left and the rest on the right. Others
-    get the code on top, with the objects next to the frames if they fit.
-    Without an area of their own, the objects go below the frames.
+    The diagram gets the full width below the code, or everything right of it
+    on a very wide screen. The list needs less width, so it goes on the right
+    from 90 columns. On other screens it goes below the code, with the objects
+    next to the frames if they fit. Without an area of their own, the objects
+    go below the frames.
     """
     top, bottom = 1, height - 2
     room = bottom - top
     output = clamp(room // 4, 3, 8) if has_output else 0
-    if width >= 90:
-        left = min(width // 2, 80) - 2
+    state = "diagram" if is_diagram else "frames"
+    if width >= (170 if is_diagram else 90):
+        left = min(width // 2, 60 if is_diagram else 80) - 2
         right = left + 3
         code = room - output
         return {
             "code": (top, 0, code, left),
             "output": (top + code, 0, output, left),
-            "frames": (top, right, room, width - right),
+            state: (top, right, room, width - right),
         }
+    if is_diagram and width >= 70:
+        code = clamp(room // 3, 4, 14)
+        left = width * 3 // 5 if has_output else width
+        areas = {
+            "code": (top, 0, code, left - 2),
+            "diagram": (top + code, 0, room - code, width),
+        }
+        if has_output:
+            areas["output"] = (top, left, code, width - left)
+        return areas
     output = min(output, 4)
     code = clamp((room - output) * 2 // 5, 3, 14)
     areas = {
         "code": (top, 0, code, width),
-        "frames": (top + code, 0, room - code - output, width),
+        state: (top + code, 0, room - code - output, width),
         "output": (bottom - output, 0, output, width),
     }
     if width >= 70:
@@ -552,87 +487,136 @@ def plan_areas(height, width, has_output):
     return areas
 
 
-def draw(screen, code_lines, steps, output, summary, run, current, scroll):
-    """Draw a step. Returns the scroll position of the objects."""
-    window = screen.window
-    window.erase()
-    height, width = window.getmaxyx()
-    if height < MIN_HEIGHT or width < MIN_WIDTH:
-        message = f"Please enlarge the window to {MIN_WIDTH}x{MIN_HEIGHT}."
-        screen.put(0, 0, [(message, "")], width)
-        window.refresh()
-        return scroll
-
-    step = steps[current]
-    areas = plan_areas(height, width, bool(output))
-    screen.put(0, 0, render_title(steps, current, run), width)
-
-    code_height = areas["code"][2] - 1
-    screen.put_panel(
-        areas["code"],
-        "Code",
-        render_code(code_lines, step["lineno"], code_height),
-    )
-    frames = render_frames(step, run)
-    objects = render_objects(
-        step, run, areas.get("objects", areas["frames"])[3]
-    )
-    if "objects" in areas:
-        # The running function is at the end, so that part has to be visible.
-        screen.put_panel(areas["frames"], "Frames", frames, len(frames))
-        scroll = screen.put_panel(areas["objects"], "Objects", objects, scroll)
-    else:
-        if objects:
-            frames += [[], [("Objects", "title")]] + objects
-        scroll = screen.put_panel(areas["frames"], "Frames", frames, scroll)
-    if output:
-        printed = clean_lines(output[: step["printed"]])
-        screen.put_panel(
-            areas["output"], "Output so far", printed, len(printed)
-        )
-
-    screen.put(height - 2, 0, [(clean(summary or ""), "bold")], width)
-    screen.put(height - 1, 0, [(KEYS, "muted")], width)
-    window.refresh()
-    return scroll
-
-
 def clean_lines(text):
     return [[(clean(line), "")] for line in text.splitlines()]
 
 
-def run_viewer(code, steps, output, summary=None):
-    code_lines = code.splitlines()
-    run = Run(steps)
-    last = len(steps) - 1
-    moves = {
-        ord("n"): 1,
-        curses.KEY_RIGHT: 1,
-        curses.KEY_DOWN: 1,
-        ord("p"): -1,
-        curses.KEY_LEFT: -1,
-        curses.KEY_UP: -1,
-        curses.KEY_NPAGE: 10,
-        curses.KEY_PPAGE: -10,
-        curses.KEY_HOME: -last,
-        ord("g"): -last,
-        curses.KEY_END: last,
-        ord("G"): last,
-    }
+class Viewer:
+    def __init__(self, window, code, steps, output, summary):
+        self.window = window
+        self.screen = Screen(window)
+        self.code_lines = code.splitlines()
+        self.steps = steps
+        self.output = output
+        self.summary = clean(summary or "")
+        self.run = Run(steps)
+        self.diagram = Diagram(steps, self.run.numbers)
+        self.is_diagram = True
+        self.current = 0
+        self.scroll = 0  # First line of the list.
+        self.pan = (0, 0)  # First row and column of the diagram.
 
+    def draw(self):
+        self.window.erase()
+        height, width = self.window.getmaxyx()
+        if height < MIN_HEIGHT or width < MIN_WIDTH:
+            message = f"Please enlarge the window to {MIN_WIDTH}x{MIN_HEIGHT}."
+            self.screen.put(0, 0, [(message, "")], width)
+            self.window.refresh()
+            return
+
+        step = self.steps[self.current]
+        areas = plan_areas(height, width, bool(self.output), self.is_diagram)
+        title = render_title(self.steps, self.current, self.run)
+        self.screen.put(0, 0, title, width)
+        code = render_code(self.code_lines, step["lineno"], areas["code"][2] - 1)
+        self.screen.put_panel(areas["code"], "Code", code)
+        if self.output:
+            printed = clean_lines(self.output[: step["printed"]])
+            self.screen.put_panel(
+                areas["output"], "Output so far", printed, len(printed)
+            )
+        if self.is_diagram:
+            self.draw_diagram(areas["diagram"])
+        else:
+            self.draw_list(step, areas)
+        self.screen.put(height - 2, 0, [(self.summary, "bold")], width)
+        self.screen.put(height - 1, 0, [(KEYS, "muted")], width)
+        self.window.refresh()
+
+    def draw_diagram(self, area):
+        y, x, height, width = area
+        rows = height - 1
+        canvas = self.diagram.draw(self.current)
+        self.pan = tuple(
+            clamp(start, 0, max(0, size - space))
+            for start, size, space in zip(
+                self.pan, (canvas.height, canvas.width), (rows, width)
+            )
+        )
+        top, left = self.pan
+        heading = [("Frames and objects", "title")]
+        hidden = [
+            name
+            for name, is_hidden in (
+                ("left", left > 0),
+                ("right", canvas.width > left + width),
+                ("above", top > 0),
+                ("below", canvas.height > top + rows),
+            )
+            if is_hidden
+        ]
+        if hidden:
+            heading.append((f"  more {', '.join(hidden)}: h/j/k/l", "muted"))
+        self.screen.put(y, x, heading, width)
+        for index, line in enumerate(canvas.lines(top, left, rows, width)):
+            self.screen.put(y + 1 + index, x, line, width)
+
+    def draw_list(self, step, areas):
+        put_panel = self.screen.put_panel
+        frames = render_frames(step, self.run)
+        width = areas.get("objects", areas["frames"])[3]
+        objects = render_objects(step, self.run, width)
+        if "objects" in areas:
+            # The running function is at the end, so that has to be visible.
+            put_panel(areas["frames"], "Frames", frames, len(frames))
+            self.scroll = put_panel(
+                areas["objects"], "Objects", objects, self.scroll
+            )
+        else:
+            if objects:
+                frames += [[], [("Objects", "title")]] + objects
+            self.scroll = put_panel(
+                areas["frames"], "Frames", frames, self.scroll
+            )
+
+    def handle(self, key):
+        last = len(self.steps) - 1
+        steps = {
+            ord("n"): 1,
+            curses.KEY_RIGHT: 1,
+            curses.KEY_DOWN: 1,
+            ord("p"): -1,
+            curses.KEY_LEFT: -1,
+            curses.KEY_UP: -1,
+            curses.KEY_NPAGE: 10,
+            curses.KEY_PPAGE: -10,
+            curses.KEY_HOME: -last,
+            ord("g"): -last,
+            curses.KEY_END: last,
+            ord("G"): last,
+        }
+        self.current = clamp(self.current + steps.get(key, 0), 0, last)
+        moves = {"h": (0, -8), "l": (0, 8), "j": (2, 0), "k": (-2, 0)}
+        down, right = moves.get(chr(key) if 0 < key < 128 else "", (0, 0))
+        if self.is_diagram:
+            self.pan = (self.pan[0] + down, self.pan[1] + right)
+        else:
+            self.scroll += down // 2
+        if key == ord("v"):
+            self.is_diagram = not self.is_diagram
+
+
+def run_viewer(code, steps, output, summary=None):
     def show(window):
         curses.curs_set(0)
-        screen = Screen(window)
-        current = scroll = 0
+        viewer = Viewer(window, code, steps, output, summary)
         while True:
-            scroll = draw(
-                screen, code_lines, steps, output, summary, run, current, scroll
-            )
+            viewer.draw()
             key = window.getch()
             if key in (ord("q"), ord("Q")):
                 return
-            current = clamp(current + moves.get(key, 0), 0, last)
-            scroll += {ord("j"): 1, ord("k"): -1}.get(key, 0)
+            viewer.handle(key)
 
     locale.setlocale(locale.LC_ALL, "")
     try:
