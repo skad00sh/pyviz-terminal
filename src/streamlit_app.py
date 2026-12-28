@@ -1,109 +1,125 @@
-import html
-
 import streamlit as st
+import streamlit.components.v1 as components
 
-from pyviz_terminal.app import trace_code
+from pyviz_terminal.leetcode import InputError, trace_problem
+from pyviz_terminal.viewer import build_viewer
 
 
 st.set_page_config(page_title="Python Code Visualizer", layout="wide")
+st.markdown(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap');
+    .stApp {
+        font-family: "Space Grotesk", sans-serif;
+    }
+    .block-container {
+        max-width: 1500px;
+        padding-top: 4.5rem;
+        padding-bottom: 0;
+    }
+    h1, h2, h3, h4 {
+        font-family: "Space Grotesk", sans-serif;
+    }
+    code, pre, .stTextInput, .stTextArea, .stCode {
+        font-family: "JetBrains Mono", monospace;
+    }
+    iframe {
+        height: calc(100vh - 9.5rem) !important;
+        min-height: 480px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-DEFAULT_CODE = """total = 0
-for i in range(3):
-    total += i
-print(total)
+DEFAULT_CODE = """class Solution:
+    def twoSum(self, nums: List[int], target: int) -> List[int]:
+        seen = {}
+        for i, n in enumerate(nums):
+            if target - n in seen:
+                return [seen[target - n], i]
+            seen[n] = i
 """
+DEFAULT_INPUT = "nums = [2,7,11,15], target = 9"
+VIEWER_HEIGHT = 700  # Used until the page CSS fits it to the window.
 
 
-def format_code(code_lines, current_lineno):
-    rendered = []
-    for lineno, line in enumerate(code_lines, start=1):
-        marker = ">>" if lineno == current_lineno else "  "
-        rendered.append(f"{marker} {lineno:>4} {line}")
-    return "\n".join(rendered)
-
-
-def render_small_table(headers, rows):
-    header_html = "".join(
-        "<th style='text-align:left;padding:2px 6px;border-bottom:1px solid #ddd;'>"
-        + html.escape(str(header))
-        + "</th>"
-        for header in headers
-    )
-    row_html = "".join(
-        "<tr>"
-        + "".join(
-            "<td style='padding:2px 6px;border-bottom:1px solid #f0f0f0;'>"
-            + html.escape(str(cell))
-            + "</td>"
-            for cell in row
-        )
-        + "</tr>"
-        for row in rows
-    )
-    table_html = (
-        "<table style='font-size:0.85em;border-collapse:collapse;margin-bottom:6px;'>"
-        f"<thead><tr>{header_html}</tr></thead>"
-        f"<tbody>{row_html}</tbody>"
-        "</table>"
-    )
-    st.markdown(table_html, unsafe_allow_html=True)
-
-
-st.title("Python Code Visualizer")
-left_col, right_col = st.columns([2, 1], gap="large")
-
-has_run = "steps" in st.session_state
-with left_col:
-    with st.expander("Editor", expanded=not has_run):
-        code = st.text_area("Python code", value=DEFAULT_CODE, height=360)
-    run = st.button("Run", type="primary", use_container_width=True)
-
-if run:
+def trace_input(code, input_text):
+    """Trace the code; returns (steps, output, summary)."""
     if not code.strip():
-        st.warning("Paste some code to run.")
-        st.stop()
-    steps, output_text = trace_code(code)
-    st.session_state["steps"] = steps
-    st.session_state["output_text"] = output_text
-    st.session_state["code"] = code
-
-steps = st.session_state.get("steps")
-output_text = st.session_state.get("output_text", "")
-stored_code = st.session_state.get("code", code)
-step = None
-
-if steps is not None:
+        raise InputError("Paste some code to run.")
+    steps, output_text, summary = trace_problem(code, input_text)
     if not steps:
-        with left_col:
-            st.info("No steps recorded.")
-    else:
-        with left_col:
-            st.subheader("Trace")
-            step_index = st.slider("Step", 1, len(steps), 1)
-            step = steps[step_index - 1]
-            code_lines = stored_code.splitlines()
-            st.code(format_code(code_lines, step["lineno"]), language="python")
+        raise InputError(output_text or "No steps recorded.")
+    return steps, output_text, summary
 
-with right_col:
-    st.subheader("Locals")
-    if step:
-        for name, entry in step["locals"].items():
-            list_items = entry.get("list_items")
-            dict_items = entry.get("dict_items")
-            if list_items is not None:
-                st.markdown(f"**{name}**")
-                rows = [(index, value) for index, value in enumerate(list_items)]
-                render_small_table(["index", "value"], rows)
-            elif dict_items is not None:
-                st.markdown(f"**{name}**")
-                rows = [(key, value) for key, value in dict_items]
-                render_small_table(["key", "value"], rows)
-            else:
-                st.text(f"{name} = {entry['repr']}")
-    elif steps is not None:
-        st.info("No locals to show.")
-    else:
-        st.caption("Run the code to see locals.")
 
-    st.subheader("Output")
-    st.text(output_text or "<no output>")
+def run_code():
+    """Trace what is in the editor and switch to the stepping view."""
+    state = st.session_state
+    # Copied because widgets forget their text while they are hidden.
+    state["code"] = state["code_box"]
+    state["input_text"] = state["input_box"]
+    try:
+        steps, output_text, summary = trace_input(
+            state["code"], state["input_text"]
+        )
+    except InputError as exc:
+        state["error"] = str(exc)
+        return
+    state.update(
+        steps=steps,
+        output_text=output_text,
+        summary=summary,
+        editing=False,
+    )
+
+
+def show_editor():
+    st.title("Python Code Visualizer")
+    st.caption("Step through execution and see object references at a glance.")
+    st.text_area(
+        "Python code",
+        value=st.session_state.get("code", DEFAULT_CODE),
+        height=360,
+        key="code_box",
+    )
+    st.text_area(
+        "LeetCode input",
+        value=st.session_state.get("input_text", DEFAULT_INPUT),
+        height=100,
+        key="input_box",
+        help="Paste a LeetCode test case: `nums = [2,7], target = 9`, or "
+        "one value per line. For design problems, paste both lines: "
+        '`["LRUCache","put"]` and `[[2],[1,1]]`. Leave it empty if your '
+        "code makes the calls itself.",
+    )
+    st.button(
+        "Run", type="primary", on_click=run_code, use_container_width=True
+    )
+    error = st.session_state.pop("error", None)
+    if error:
+        st.error(error)
+
+
+def edit_code():
+    st.session_state["editing"] = True
+
+
+def show_stepper():
+    state = st.session_state
+    st.button("Edit code", on_click=edit_code)
+    # Stepping happens inside the page, so a dragged layout is not lost.
+    components.html(
+        build_viewer(
+            state["code"], state["steps"], state["output_text"], state["summary"]
+        ),
+        height=VIEWER_HEIGHT,
+    )
+
+
+if st.session_state.get("editing", True):
+    show_editor()
+else:
+    show_stepper()
