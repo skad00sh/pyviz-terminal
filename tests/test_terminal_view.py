@@ -1,4 +1,5 @@
 import unittest
+from itertools import product
 
 try:
     import curses  # noqa: F401
@@ -172,10 +173,12 @@ class PanelsTest(unittest.TestCase):
 
     def test_panels_do_not_overlap(self):
         for height in (12, 13, 24, 50):
-            for width in (40, 69, 70, 89, 90, 200):
-                for has_output in (False, True):
+            for width, has_output, is_diagram in product(
+                (40, 69, 70, 89, 90, 200), (False, True), (False, True)
+            ):
+                with self.subTest(size=(height, width), diagram=is_diagram):
                     used = set()
-                    areas = plan_areas(height, width, has_output)
+                    areas = plan_areas(height, width, has_output, is_diagram)
                     for name, (y, x, rows, columns) in areas.items():
                         if name != "output":
                             self.assertGreaterEqual(rows, 3)
