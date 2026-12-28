@@ -1,16 +1,66 @@
 import contextlib
+import ctypes
 import curses
 import io
+import opcode
+import re
 import sys
+import threading
+import types
+from collections import deque
+from itertools import islice
 
 
 USER_FILENAME = "<user_code>"
 MAX_STEPS = 1000
+TIME_LIMIT = 10  # seconds
 EXCLUDED_LOCALS = {"__builtins__", "__name__"}
+# Limits that keep a single step small enough to store and draw.
+MAX_FRAMES = 20
+MAX_OBJECTS = 200
+MAX_ITEMS = 12
+RETURN_VALUE = "Return value"
+YIELD_VALUE = "Yielded value"
+COMPREHENSIONS = {"<listcomp>", "<setcomp>", "<dictcomp>", "<genexpr>"}
 
 
-class StepLimitReached(Exception):
-    pass
+class LimitReached(SystemExit):
+    """Stops the traced code.
+
+    Not an Exception, so that `except Exception` in that code lets it pass.
+    A SystemExit, so that a thread it ends does not print a traceback.
+    """
+
+
+def run_with_time_limit(function):
+    """Run function in its own thread and return the exception it raised.
+
+    The step limit is not enough: Python 3.10 and 3.11 report no new line for
+    a loop such as `while True: pass`. The separate thread keeps an exception
+    that arrives late from hitting anything but the traced code.
+    """
+    errors = []
+
+    def run():
+        try:
+            function()
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(TIME_LIMIT)
+    if not worker.is_alive():
+        return errors[0] if errors else None
+    # Again if the code catches it, but give up on code that always does.
+    for _ in range(3):
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(worker.ident), ctypes.py_object(LimitReached)
+        )
+        worker.join(1)
+        if not worker.is_alive():
+            break
+    return LimitReached(f"Time limit of {TIME_LIMIT} seconds reached.")
 
 
 def safe_repr(value, limit=200):
@@ -21,6 +71,182 @@ def safe_repr(value, limit=200):
     if len(text) > limit:
         return text[: limit - 3] + "..."
     return text
+
+
+def short_repr(value):
+    """repr without memory addresses, which are noise in a diagram."""
+    text = safe_repr(value)
+    if " at 0x" in text:
+        text = re.sub(r" at 0x[0-9a-fA-F]+", "", text)
+    return text
+
+
+def is_definition(value):
+    """Classes, functions and modules are code, not data worth drawing."""
+    return isinstance(
+        value,
+        (type, types.FunctionType, types.BuiltinFunctionType, types.ModuleType),
+    )
+
+
+def instance_fields(value):
+    """Fields of an object whose class was defined in the traced code.
+
+    Returns None for every other object. Reads storage directly so that
+    user-defined properties are not executed.
+    """
+    cls = type(value)
+    if cls.__module__ != "__main__":
+        return None
+    fields = {}
+    for base in reversed(cls.__mro__):
+        slots = base.__dict__.get("__slots__", ())
+        if isinstance(slots, str):
+            slots = (slots,)
+        for name in slots:
+            if name in ("__dict__", "__weakref__"):
+                continue
+            try:
+                fields[name] = object.__getattribute__(value, name)
+            except AttributeError:
+                pass
+    try:
+        fields.update(object.__getattribute__(value, "__dict__"))
+    except AttributeError:
+        pass
+    return fields
+
+
+def snapshot_heap(frames):
+    """Encode the variables of each frame and every object they reach.
+
+    A value is either {"text": ...} or {"ref": object_id}. Objects live in
+    the returned heap, keyed by id, so shared references stay shared.
+    """
+    heap = {}
+    pending = deque()
+
+    def encode(value):
+        object_id = id(value)
+        if object_id in heap:
+            return {"ref": object_id}
+        if isinstance(value, dict):
+            kind = "dict"
+        elif isinstance(value, (list, tuple, deque)):
+            kind = "sequence"
+        elif isinstance(value, (set, frozenset)):
+            kind = "set"
+        else:
+            fields = instance_fields(value)
+            if fields is None:
+                return {"text": short_repr(value)}
+            if not fields:
+                return {"text": f"{type(value).__name__}()"}
+            kind = "instance"
+        if len(heap) >= MAX_OBJECTS:
+            return {"text": f"<{type(value).__name__}>"}
+        heap[object_id] = {"type": type(value).__name__, "kind": kind}
+        pending.append(value)
+        return {"ref": object_id}
+
+    encoded_frames = []
+    for name, variables in frames:
+        encoded_frames.append(
+            {
+                "func": name,
+                "vars": [(key, encode(value)) for key, value in variables],
+            }
+        )
+
+    # Breadth first, so long chains cannot hit the recursion limit.
+    while pending:
+        value = pending.popleft()
+        entry = heap[id(value)]
+        if entry["kind"] == "dict":
+            size = len(value)
+            pairs = (
+                (short_repr(k), v) for k, v in islice(value.items(), MAX_ITEMS)
+            )
+        elif entry["kind"] == "instance":
+            fields = instance_fields(value)
+            size = len(fields)
+            pairs = islice(fields.items(), MAX_ITEMS)
+        else:
+            size = len(value)
+            pairs = islice(enumerate(value), MAX_ITEMS)
+        entry["items"] = [(key, encode(v)) for key, v in pairs]
+        entry["hidden"] = max(0, size - MAX_ITEMS)
+    return encoded_frames, heap
+
+
+def is_borrowed(name, value, frame, outer_frames):
+    """Whether a variable belongs to an enclosing function that is shown.
+
+    Closures whose outer function has already returned keep their borrowed
+    variables, because nothing else on the stack would show them.
+    """
+    return name in frame.f_code.co_freevars and any(
+        name in outer.f_code.co_cellvars and outer.f_locals.get(name) is value
+        for outer in outer_frames
+    )
+
+
+def result_label(frame, value):
+    """Say what a "return" trace event means for this frame.
+
+    Python also sends that event for a yield, and when an exception leaves
+    the frame, so the last instruction tells them apart. Returns None if
+    there is no result worth a step of its own.
+    """
+    code = frame.f_code
+    is_class_body = not code.co_flags & 1 and code.co_name != "<module>"
+    if is_class_body or code.co_name in COMPREHENSIONS | {"__init__"}:
+        return None
+    instruction = opcode.opname[code.co_code[frame.f_lasti]]
+    if instruction.startswith("YIELD") or instruction == "RESUME":
+        # Python 3.13 has already moved on to the RESUME after the yield.
+        # Closing an unfinished generator looks like yielding None.
+        return None if value is None else YIELD_VALUE
+    if instruction in ("RETURN_VALUE", "RETURN_CONST"):
+        return RETURN_VALUE
+    return None
+
+
+def snapshot_stack(frame, result=None):
+    """Snapshot the user's call stack, outermost frame first.
+
+    The result is a (label, value) pair to show in the innermost frame.
+    """
+    stack = []
+    frame_now = frame
+    while frame is not None:
+        if frame.f_code.co_filename == USER_FILENAME:
+            stack.append(frame)
+        frame = frame.f_back
+    stack.reverse()
+
+    hidden = max(0, len(stack) - MAX_FRAMES)
+    if hidden:
+        # Keep the global frame and the innermost calls.
+        stack = stack[:1] + stack[hidden + 1 :]
+
+    frames = []
+    for index, item in enumerate(stack):
+        name = item.f_code.co_name
+        variables = [
+            (key, value)
+            for key, value in item.f_locals.items()
+            if not key.startswith(("__", "."))
+            and not is_definition(value)
+            and not is_borrowed(key, value, item, stack[:index])
+        ]
+        if item is frame_now and result is not None:
+            variables.append(result)
+        frames.append(
+            ("Global frame" if name == "<module>" else name, variables)
+        )
+    encoded_frames, heap = snapshot_heap(frames)
+    return encoded_frames, heap, hidden
 
 
 def read_code_from_stdin():
@@ -37,21 +263,34 @@ def read_code_from_stdin():
     return "\n".join(lines)
 
 
-def trace_code(code):
+def trace_code(code, prelude="", make_call=None):
+    """Run code and record a step before each line and at each return.
+
+    Each step's "printed" says how much of the output existed by then.
+
+    The prelude runs first, untraced, in the same namespace. If make_call is
+    given, it receives that namespace and the list of steps once the code has
+    run, and returns a function; only the steps of calling it are kept.
+    """
     steps = []
 
     def tracer(frame, event, arg):
         if frame.f_code.co_filename != USER_FILENAME:
             return None
-        if event == "line":
+        label = result_label(frame, arg) if event == "return" else None
+        if event == "line" or label:
             if len(steps) >= MAX_STEPS:
-                raise StepLimitReached(f"Step limit {MAX_STEPS} reached.")
+                raise LimitReached(f"Step limit {MAX_STEPS} reached.")
             locals_snapshot = {}
             for key in sorted(frame.f_locals.keys()):
                 if key in EXCLUDED_LOCALS:
                     continue
                 value = frame.f_locals.get(key)
-                entry = {"repr": safe_repr(value)}
+                entry = {
+                    "repr": safe_repr(value),
+                    "type": type(value).__name__,
+                    "id": id(value),
+                }
                 if isinstance(value, list):
                     entry["list_items"] = [
                         safe_repr(item) for item in value
@@ -62,17 +301,25 @@ def trace_code(code):
                         for k, v in value.items()
                     ]
                 locals_snapshot[key] = entry
+            is_end = label and frame.f_code.co_name == "<module>"
+            result = (label, arg) if label and not is_end else None
+            frames, heap, hidden_frames = snapshot_stack(frame, result)
             steps.append(
                 {
                     "lineno": frame.f_lineno,
                     "locals": locals_snapshot,
                     "func": frame.f_code.co_name,
+                    "frames": frames,
+                    "heap": heap,
+                    "hidden_frames": hidden_frames,
+                    "event": "end" if is_end else label or "line",
+                    "result": safe_repr(arg) if result else None,
+                    "printed": printed.tell(),
                 }
             )
         return tracer
 
-    stdout_buf = io.StringIO()
-    stderr_buf = io.StringIO()
+    printed = io.StringIO()
     error_message = ""
 
     try:
@@ -80,34 +327,40 @@ def trace_code(code):
     except SyntaxError as exc:
         return steps, f"SyntaxError: {exc}"
 
-    try:
-        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(
-            stderr_buf
-        ):
+    def run():
+        exec_env = {"__name__": "__main__"}
+        exec(prelude, exec_env, exec_env)
+        try:
             sys.settrace(tracer)
-            exec_env = {"__name__": "__main__"}
             exec(compiled, exec_env, exec_env)
-    except StepLimitReached as exc:
-        error_message = str(exc)
-    except Exception as exc:
-        error_message = f"RuntimeError: {exc}"
-    finally:
-        sys.settrace(None)
+            if make_call is not None:
+                sys.settrace(None)
+                call = make_call(exec_env, steps)
+                steps.clear()
+                sys.settrace(tracer)
+                call()
+        finally:
+            sys.settrace(None)
 
-    output = stdout_buf.getvalue()
-    errors = stderr_buf.getvalue()
-    combined = ""
-    if output:
-        combined += output
-    if errors:
-        if combined:
-            combined += "\n"
-        combined += errors
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(
+        printed
+    ):
+        error = run_with_time_limit(run)
+    if isinstance(error, LimitReached):
+        error_message = str(error)
+    elif isinstance(error, Exception):
+        error_message = f"RuntimeError: {error}"
+
+    output = printed.getvalue()
     if error_message:
-        if combined:
-            combined += "\n"
-        combined += error_message
-    return steps, combined.strip()
+        if output and not output.endswith("\n"):
+            output += "\n"
+        output += error_message
+    output = output.rstrip()
+    if steps:
+        # Nothing runs after the last step, so it also shows any error.
+        steps[-1]["printed"] = len(output)
+    return steps, output
 
 
 def clamp(value, low, high):
@@ -172,6 +425,10 @@ def draw_view(stdscr, code_lines, steps, output_text, current_step, top_line):
         locals_lines = [
             f"{k} = {entry['repr']}" for k, entry in locals_dict.items()
         ]
+        if steps[current_step]["result"] is not None:
+            step = steps[current_step]
+            locals_lines.insert(0, f"{step['event']}: {step['result']}")
+        output_text = output_text[: steps[current_step]["printed"]]
         if not locals_lines:
             locals_lines = ["<no locals>"]
 

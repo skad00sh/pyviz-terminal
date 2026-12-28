@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Python Code Visualizer</title>
+<style>
+  :root {
+    --ink: #0f172a; --muted: #64748b; --line: #cbd5e1; --soft: #f1f5f9;
+    --blue: #2563eb; --blue-soft: #dbeafe; --teal: #0d9488;
+    --teal-soft: #ccfbf1; --teal-line: #5eaaa2;
+    --mono: "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid; grid-template-columns: minmax(300px, 2fr) 3fr; gap: 24px;
+    color: var(--ink); background: #fff; font: 14px/1.5 system-ui, sans-serif;
+  }
+  section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  button {
+    font: inherit; color: var(--ink); background: #fff; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px;
+  }
+  button:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
+  button:disabled { opacity: .4; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #controls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  #next { background: var(--blue); border-color: var(--blue); color: #fff; }
+  #next:hover:not(:disabled) { color: #fff; background: #1d4ed8; }
+  #slider { width: 100%; margin: 12px 0 4px; accent-color: var(--blue); }
+  #where { color: var(--muted); }
+  #call { font-weight: 600; min-height: 0; }
+  #code {
+    flex: 1; min-height: 0; overflow: auto; margin: 8px 0; padding: 8px 0;
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;
+    font: 13px/1.55 var(--mono); position: relative;
+  }
+  #code div { white-space: pre; padding-right: 12px; width: max-content; min-width: 100%; border-left: 3px solid transparent; }
+  #code div.now { background: var(--blue-soft); border-left-color: var(--blue); }
+  #code i { display: inline-block; width: 42px; padding-right: 12px; text-align: right; color: #94a3b8; font-style: normal; }
+  .kw { color: #1d4ed8; font-weight: 600; } .str { color: #0f766e; }
+  .num { color: #b45309; } .com { color: #64748b; }
+  #summary { overflow-wrap: anywhere; max-height: 4.5em; overflow: auto; }
+  #bar { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  #bar [role=tab] { background: none; border: 0; border-radius: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  #bar [aria-selected=true] { color: var(--blue); border-bottom-color: var(--blue); }
+  #tools { margin-left: auto; display: flex; gap: 4px; padding-bottom: 4px; }
+  #tools button { padding: 3px 10px; font-size: 13px; }
+  .panel { flex: 1; min-height: 0; overflow: auto; position: relative; }
+  .panel[hidden] { display: none; }
+  #diagram { overflow: hidden; }
+  #hint { position: absolute; right: 8px; bottom: 4px; color: var(--muted); font-size: 12px; pointer-events: none; }
+  svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+  svg.dragging { cursor: grabbing; }
+  svg text { font: 12px var(--mono); fill: var(--ink); }
+  svg .head { font: 600 14px system-ui, sans-serif; }
+  svg .type { font: 11px system-ui, sans-serif; fill: var(--muted); }
+  svg .index { font-size: 10px; fill: var(--muted); }
+  svg .box { cursor: move; }
+  svg .box:hover rect { stroke-width: 2; }
+  svg .result { font-weight: 700; fill: #b45309; }
+  #locals { padding: 12px 4px; font: 13px/1.5 var(--mono); }
+  #printed { margin: 0 0 8px; }
+  #printed h2 { font: 600 12px/1.5 system-ui, sans-serif; color: var(--muted); margin: 0 0 2px; }
+  #output {
+    margin: 0; padding: 6px 10px; height: 7.6em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+    font: 13px/1.5 var(--mono); border: 1px solid #e2e8f0; border-radius: 8px;
+  }
+  #locals table { border-collapse: collapse; margin: 2px 0 12px; }
+  #locals td { border: 1px solid #e2e8f0; padding: 2px 8px; }
+  #locals td:first-child { background: var(--soft); }
+  @media (max-width: 760px) {
+    html, body { height: auto; }
+    body { grid-template-columns: 1fr; }
+    #code { max-height: 40vh; } #diagram { height: 70vh; flex: none; }
+  }
+</style>
+</head>
+<body>
+<section>
+  <div id="controls">
+    <button id="first">First</button><button id="prev">Prev</button>
+    <button id="next">Next</button><button id="last">Last</button>
+  </div>
+  <input id="slider" type="range" min="1" aria-label="Step">
+  <div id="where"></div>
+  <div id="call"></div>
+  <div id="code"></div>
+  <div id="printed"><h2>Output so far</h2><pre id="output" tabindex="0"></pre></div>
+  <div id="summary"></div>
+</section>
+<section>
+  <div id="bar" role="tablist">
+    <button role="tab" data-panel="diagram">Frames &amp; objects</button>
+    <button role="tab" data-panel="locals">Locals</button>
+    <span id="tools">
+      <button id="out" aria-label="Zoom out">&minus;</button>
+      <button id="in" aria-label="Zoom in">+</button>
+      <button id="fit">Fit</button>
+      <button id="reset">Reset layout</button>
+    </span>
+  </div>
+  <div class="panel" id="diagram"><svg id="svg"></svg>
+    <div id="hint">Drag boxes to move them, drag the background to pan</div></div>
+  <div class="panel" id="locals" hidden></div>
+</section>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+const DATA = JSON.parse(document.getElementById("data").textContent);
+const $ = (id) => document.getElementById(id);
+const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/* ---------- Diagram: sizes ---------- */
+const CHAR = 7.3, ROW = 24, LABEL = 18, MARGIN = 16, TOP = 64;
+const COLUMN_GAP = 56, OBJECT_GAP = 44, FRAME_GAP = 14, MAX_TEXT = 18;
+const cut = (text, limit = MAX_TEXT) =>
+  text.length <= limit ? text : text.slice(0, limit - 3) + "...";
+const valueText = (value) => ("ref" in value ? "" : cut(value.text));
+const width = (text) => text.length * CHAR;
+
+function measure(obj) {
+  const label = obj.type + (obj.hidden ? ` (+${obj.hidden} more)` : "");
+  const box = { obj, label };
+  if (obj.kind === "sequence" || obj.kind === "set") {
+    box.cells = obj.items.map(([, v]) => Math.max(30, width(valueText(v)) + 14));
+    box.indexH = obj.kind === "sequence" && obj.items.length ? 14 : 0;
+    box.boxW = Math.max(30, box.cells.reduce((a, b) => a + b, 0));
+    box.h = LABEL + ROW + box.indexH;
+  } else {
+    box.keyW = 14 + Math.max(0, ...obj.items.map(([k]) => width(cut(String(k)))));
+    box.valueW = Math.max(30, 14 + Math.max(0, ...obj.items.map(([, v]) => width(valueText(v)))));
+    box.boxW = obj.items.length ? box.keyW + box.valueW : 44;
+    box.h = LABEL + ROW * Math.max(1, obj.items.length);
+  }
+  box.w = Math.max(box.boxW, label.length * 6.2);
+  return box;
+}
+
+function frameWidth(frame) {
+  const names = frame.vars.map(([k]) => width(cut(k)));
+  const values = frame.vars.map(([, v]) => width(valueText(v)));
+  return Math.max(130, Math.max(0, ...names) + Math.max(0, ...values) + 44,
+    width(cut(frame.func, 28)) + 20);
+}
+// One width for the whole run, so objects do not shift between steps.
+const FRAME_W = Math.max(130, ...DATA.pool.filter((p) => p.vars).map(frameWidth));
+const OBJECTS_X = MARGIN + FRAME_W + 80;
+
+/* ---------- Diagram: layout ---------- */
+let moved = {};       // Positions of objects the user dragged.
+let movedFrames = {}; // Positions of frames the user dragged.
+const BACKWARD = new Set(["prev", "previous", "parent", "tail", "last", "rear"]);
+
+function overlaps(a, b, gap = 8) {
+  return a.x < b.x + b.w + gap && b.x < a.x + a.w + gap &&
+    a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+}
+
+// The largest size each object reaches, and the steps in which it is shown
+// (one bit per step), so that a growing list never runs into its neighbours.
+const SIZE = {}, SHOWN = {};
+{
+  const measured = DATA.pool.map((item) => (item.items ? measure(item) : null));
+  DATA.steps.forEach((step, i) => {
+    for (const [id, index] of Object.entries(step.heap)) {
+      const { w, h } = measured[index], size = (SIZE[id] ??= { w: 0, h: 0 });
+      size.w = Math.max(size.w, w);
+      size.h = Math.max(size.h, h);
+      (SHOWN[id] ??= []).push(i);
+    }
+  });
+  for (const id in SHOWN) {
+    const bits = new Uint32Array(Math.ceil(DATA.steps.length / 32));
+    for (const i of SHOWN[id]) bits[i >> 5] |= 1 << (i & 31);
+    SHOWN[id] = bits;
+  }
+}
+const together = (a, b) => SHOWN[a].some((bits, i) => bits & SHOWN[b][i]);
+
+function links(step) {
+  // The objects each object refers to: links such as next before prev.
+  const children = {};
+  for (const [id, index] of Object.entries(step.heap)) {
+    const refs = DATA.pool[index].items.filter(([, v]) => "ref" in v);
+    refs.sort((a, b) => BACKWARD.has(a[0]) - BACKWARD.has(b[0]));
+    children[id] = refs.map(([, v]) => String(v.ref));
+  }
+  const roots = [];
+  for (const index of step.frames)
+    for (const [, v] of DATA.pool[index].vars) if ("ref" in v) roots.push(String(v.ref));
+  return { children, roots };
+}
+
+function arrange({ children, roots }) {
+  // Lay out one step: lists become rows and trees branch to the right.
+  // Returns boxes in the order they were placed.
+  const pointedAt = new Set();
+  for (const id in children)
+    for (const child of children[id]) if (child !== id) pointedAt.add(child);
+  // Start from objects nothing points to, so lists are not split in two.
+  roots = [...roots].sort((a, b) => pointedAt.has(a) - pointedAt.has(b));
+  const placed = new Map();
+  let bottom = TOP;
+  for (const root of roots) {
+    const stack = [[root, OBJECTS_X, null, null]];
+    while (stack.length) {
+      const [id, x, rowY, parent] = stack.pop();
+      if (placed.has(id)) continue;
+      const box = { id, parent, x, y: rowY === null ? bottom : rowY, ...SIZE[id] };
+      placed.set(id, box);
+      bottom = Math.max(bottom, box.y + box.h + OBJECT_GAP);
+      const fresh = children[id].filter((c) => !placed.has(c));
+      for (let i = fresh.length - 1; i >= 0; i--)
+        stack.push([fresh[i], x + box.w + COLUMN_GAP, i === 0 ? box.y : null, id]);
+    }
+  }
+  return placed;
+}
+
+function freeSpot(box, others) {
+  // The closest position to the wanted one that is free whenever the box is
+  // on screen. Moving down counts as closer, which keeps rows in order.
+  const spots = [{ x: box.x, y: box.y, far: 0 }], tried = new Set();
+  const add = (x, y) => {
+    const key = `${Math.round(x)},${Math.round(y)}`;
+    if (y < TOP || tried.has(key)) return;
+    tried.add(key);
+    spots.push({ x, y, far: Math.hypot(1.5 * (x - box.x), y - box.y) });
+  };
+  for (let i = 0; i < 400 && spots.length; i++) {
+    let near = 0;
+    spots.forEach((spot, j) => { if (spot.far < spots[near].far) near = j; });
+    const [spot] = spots.splice(near, 1);
+    const tryBox = { ...box, x: spot.x, y: spot.y };
+    const hit = others.find((o) => overlaps(tryBox, o, 16) && together(box.id, o.id));
+    if (!hit) return tryBox;
+    add(hit.x + hit.w + COLUMN_GAP, spot.y);
+    add(spot.x, hit.y + hit.h + OBJECT_GAP);
+    add(spot.x, hit.y - box.h - OBJECT_GAP);
+  }
+  return { ...box, y: Math.max(TOP, ...others.map((o) => o.y + o.h + OBJECT_GAP)) };
+}
+
+function planHomes() {
+  // Give each object one position for the whole run, so nothing jumps.
+  // Structures that are large, well linked and shown for many steps are
+  // arranged first. The remaining objects are fitted in around them.
+  const shapes = new Map();
+  for (const step of DATA.steps) {
+    const shape = links(step), key = JSON.stringify(shape.children);
+    const known = shapes.get(key);
+    if (known) known.steps++;
+    else {
+      const linked = new Set(Object.values(shape.children).flat()).size;
+      const size = Object.keys(shape.children).length + 3 * linked;
+      shapes.set(key, { shape, steps: 1, size });
+    }
+  }
+  const homes = {}, done = [], score = (shape) => shape.steps * shape.size;
+  const inTime = [...shapes.values()];
+  const order = [...inTime].sort((a, b) => score(b) - score(a));
+  // Of the best few, start with the earliest, since that is seen first.
+  if (order.length) order.unshift(inTime.find((shape) => score(shape) >= 0.85 * score(order[0])));
+  for (const { shape } of order) {
+    const added = new Set();
+    if (Object.keys(shape.children).every((id) => homes[id])) continue;
+    const placed = arrange(shape);
+    for (const box of placed.values()) {
+      if (homes[box.id]) continue;
+      const wanted = { ...box }, parent = placed.get(box.parent), home = homes[box.parent];
+      if (added.has(box.parent)) {
+        // Follow the object that points here, if that had to move.
+        wanted.x += home.x - parent.x;
+        wanted.y = Math.max(TOP, wanted.y + home.y - parent.y);
+      }
+      added.add(box.id);
+      done.push((homes[box.id] = freeSpot(wanted, done)));
+    }
+  }
+  return homes;
+}
+let homes = planHomes();
+
+function layout(step) {
+  const boxes = {};
+  for (const [id, index] of Object.entries(step.heap)) {
+    const { x, y } = moved[id] || homes[id];
+    boxes[id] = Object.assign(measure(DATA.pool[index]), { id, x, y });
+  }
+  return boxes;
+}
+
+function makeRoom(id) {
+  // Objects that appear later must not land on a box the user has moved.
+  const box = { id, ...moved[id], ...SIZE[id] };
+  for (const other of Object.values(homes)) {
+    if (boxes[other.id] || moved[other.id]) continue;
+    if (!overlaps(box, other) || !together(id, other.id)) continue;
+    const rest = Object.values(homes).filter((o) => o !== other)
+      .map((o) => (moved[o.id] ? { ...o, ...moved[o.id] } : o));
+    homes[other.id] = freeSpot(other, rest);
+  }
+}
+
+/* ---------- Diagram: arrows ---------- */
+function pointAt(c, t) {
+  const u = 1 - t;
+  const f = (i) => u * u * u * c[i] + 3 * u * u * t * c[i + 2] + 3 * u * t * t * c[i + 4] + t * t * t * c[i + 6];
+  return [f(0), f(1)];
+}
+
+function route(dot, target, boxes) {
+  // Try a few curves and keep the one that crosses the fewest boxes.
+  const { x, y, box: source } = dot;
+  const top = target.y + LABEL, bottom = target.y + target.h;
+  const back = source && target.x + target.boxW / 2 < x;
+  const lift = 26 + Math.min(50, Math.abs(target.x - x) * 0.08);
+  const options = [];
+  if (target.x > x + 8) {
+    const bend = Math.max(24, (target.x - x) / 2);
+    options.push([x, y, x + bend, y, target.x - bend, top + ROW / 2, target.x - 1, top + ROW / 2]);
+  }
+  const underX = target.x + target.boxW * (back ? 0.35 : 0.7);
+  const overX = target.x + target.boxW * 0.8;
+  if (source) {
+    const under = Math.max(source.y + source.h, bottom) + lift;
+    const over = Math.min(source.y + LABEL, top) - lift;
+    const side = source.x + source.boxW + 50;
+    if (source.y > bottom) {
+      const middle = (y + bottom) / 2;
+      options.push([x, y, x, middle, underX, middle, underX, bottom + 1]);
+      options.push([x, y, side, y, underX, bottom + 60, underX, bottom + 1]);
+    } else if (target.y > source.y + source.h) {
+      const middle = (y + top) / 2;
+      options.push([x, y, x, middle, overX, middle, overX, top - 1]);
+      options.push([x, y, side, y, overX, top - 60, overX, top - 1]);
+    }
+    options.push([x, y, x, under, underX, under, underX, bottom + 1]);
+    options.push([x, y, x, over, overX, over, overX, top - 1]);
+  } else {
+    options.push([x, y, x + 80, y, underX, bottom + 70, underX, bottom + 1]);
+    options.push([x, y, x + 60, y, overX, top - 60, overX, top - 1]);
+  }
+  let best = null, fewest = Infinity;
+  for (const curve of options) {
+    let hits = 0;
+    for (let i = 1; i < 16; i++) {
+      const [px, py] = pointAt(curve, i / 16);
+      for (const b of boxes)
+        if (px > b.x && px < b.x + b.boxW && py > b.y + LABEL && py < b.y + b.h) hits += b === source ? 0.4 : 1;
+    }
+    if (hits < fewest) { best = curve; fewest = hits; }
+  }
+  return { curve: best, dashed: back && BACKWARD.has(dot.key) };
+}
+
+function arrow(dot, target, boxes) {
+  const { curve, dashed } = route(dot, target, boxes);
+  const kind = dot.box ? "object" : dot.active ? "active" : "waiting";
+  const color = COLORS[kind];
+  const c = curve.map((n) => n.toFixed(1));
+  return `<g pointer-events="none"><circle cx="${c[0]}" cy="${c[1]}" r="3.5" fill="${color}"/>` +
+    `<path d="M${c[0]} ${c[1]}C${c.slice(2).join(" ")}" stroke="${color}" stroke-width="1.5" fill="none"` +
+    `${dashed ? ' stroke-dasharray="5 3"' : ""} marker-end="url(#${kind})"/></g>`;
+}
+
+/* ---------- Diagram: drawing ---------- */
+const COLORS = { active: "#2563eb", waiting: "#94a3b8", object: "#0d9488" };
+const MARKERS = "<defs>" + Object.entries(COLORS).map(([id, color]) =>
+  `<marker id="${id}" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0V6L6 3z" fill="${color}"/></marker>`).join("") + "</defs>";
+const label = (x, y, text, css = "", end = false) =>
+  `<text x="${x}" y="${y}" class="${css}"${end ? ' text-anchor="end"' : ""}>${esc(text)}</text>`;
+const rect = (x, y, w, h, fill, stroke) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="${stroke}"/>`;
+
+function drawObject(box, dots) {
+  const { obj, x, y } = box, top = y + LABEL, line = "#5eaaa2";
+  let out = label(x, y + 12, box.label, "type");
+  const show = (key, value, cx, tx, middle) => {
+    if ("ref" in value) dots.push({ x: cx, y: middle, ref: value.ref, box, key });
+    else out += label(tx, middle + 4, valueText(value));
+  };
+  if (!obj.items.length) {
+    out += rect(x, top, box.boxW, ROW, "#fff", line) + label(x + 5, top + 16, "empty", "index");
+  } else if (box.cells) {
+    let cx = x;
+    obj.items.forEach(([key, value], i) => {
+      out += rect(cx, top, box.cells[i], ROW + box.indexH, "#fff", line);
+      if (box.indexH) out += label(cx + 4, top + 11, key, "index");
+      show(key, value, cx + box.cells[i] / 2, cx + 7, top + box.indexH + ROW / 2);
+      cx += box.cells[i];
+    });
+  } else {
+    obj.items.forEach(([key, value], i) => {
+      const rowY = top + i * ROW, vx = x + box.keyW;
+      out += rect(x, rowY, box.keyW, ROW, "#ccfbf1", line) + rect(vx, rowY, box.valueW, ROW, "#fff", line);
+      out += label(x + 7, rowY + 16, cut(String(key)));
+      show(key, value, vx + box.valueW / 2, vx + 7, rowY + ROW / 2);
+    });
+  }
+  return `<g class="box" data-object="${box.id}">${out}</g>`;
+}
+
+function drawFrames(step, dots) {
+  let out = "", y = TOP;
+  step.frames.forEach((index, i) => {
+    const frame = DATA.pool[index], active = i === step.frames.length - 1;
+    const h = ROW * (frame.vars.length + 1) + 6;
+    const at = movedFrames[i] || { x: MARGIN, y };
+    let body = rect(at.x, at.y, FRAME_W, h, active ? "#dbeafe" : "#f8fafc", active ? "#2563eb" : "#cbd5e1");
+    body += label(at.x + 8, at.y + 17, cut(frame.func, 28), "head");
+    frame.vars.forEach(([name, value], row) => {
+      const rowY = at.y + (row + 1) * ROW, right = at.x + FRAME_W - 10;
+      // A name with a space is the result row, not a variable.
+      body += label(at.x + 10, rowY + 17, cut(name), name.includes(" ") ? "result" : "");
+      if ("ref" in value) dots.push({ x: right, y: rowY + 13, ref: value.ref, active });
+      else body += label(right, rowY + 17, valueText(value), "", true);
+    });
+    out += `<g class="box" data-frame="${i}" data-x="${at.x}" data-y="${at.y}">${body}</g>`;
+    if (!movedFrames[i]) y += h + FRAME_GAP;
+    if (i === 0 && step.hidden) {
+      out += label(MARGIN + 8, y + 4, `... ${step.hidden} more calls ...`, "type");
+      y += 18;
+    }
+  });
+  return out;
+}
+
+let current = 0, boxes = {};
+const view = { x: 0, y: 0, k: 1 };
+const svg = $("svg");
+
+function drawDiagram() {
+  const step = DATA.steps[current], dots = [];
+  boxes = layout(step);
+  const list = Object.values(boxes);
+  let out = label(MARGIN, 22, "Frames", "head") + drawFrames(step, dots);
+  if (list.length) out += label(OBJECTS_X, 22, "Objects", "head");
+  out += list.map((box) => drawObject(box, dots)).join("");
+  out += dots.filter((d) => boxes[d.ref]).map((d) => arrow(d, boxes[d.ref], list)).join("");
+  svg.innerHTML = `${MARKERS}<g id="scene" transform="translate(${view.x} ${view.y}) scale(${view.k})">${out}</g>`;
+}
+
+let queued = false;
+function redraw() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => { queued = false; drawDiagram(); });
+}
+
+/* ---------- Diagram: drag, pan and zoom ---------- */
+let drag = null;
+function grab(group) {
+  if (!group) return view;
+  const { object, frame, x, y } = group.dataset;
+  if (frame !== undefined) return (movedFrames[frame] = { x: +x, y: +y });
+  return (moved[object] = { x: boxes[object].x, y: boxes[object].y });
+}
+svg.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || drag) return;
+  drag = {
+    id: event.pointerId, px: event.clientX, py: event.clientY,
+    group: event.target.closest(".box"), item: null,
+  };
+  svg.setPointerCapture(event.pointerId);
+  svg.classList.add("dragging");
+});
+svg.addEventListener("pointermove", (event) => {
+  if (!drag || event.pointerId !== drag.id) return;
+  const dx = event.clientX - drag.px, dy = event.clientY - drag.py;
+  if (!drag.item) {
+    if (Math.hypot(dx, dy) < 3) return; // A click, not a drag.
+    drag.item = grab(drag.group);
+    drag.scale = drag.item === view ? 1 : view.k;
+    drag.x = drag.item.x; drag.y = drag.item.y;
+  }
+  drag.item.x = drag.x + dx / drag.scale;
+  drag.item.y = drag.y + dy / drag.scale;
+  redraw();
+});
+for (const name of ["pointerup", "pointercancel"])
+  svg.addEventListener(name, (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    if (drag.item && drag.group && drag.group.dataset.object) makeRoom(drag.group.dataset.object);
+    drag = null;
+    svg.classList.remove("dragging");
+  });
+
+function zoom(factor, cx = svg.clientWidth / 2, cy = svg.clientHeight / 2) {
+  const k = Math.min(3, Math.max(0.2, view.k * factor));
+  view.x = cx - (cx - view.x) * (k / view.k);
+  view.y = cy - (cy - view.y) * (k / view.k);
+  view.k = k;
+  redraw();
+}
+svg.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  if (event.ctrlKey || event.metaKey) {
+    const area = svg.getBoundingClientRect();
+    zoom(Math.exp(-event.deltaY * 0.01), event.clientX - area.left, event.clientY - area.top);
+  } else { view.x -= event.deltaX; view.y -= event.deltaY; redraw(); }
+}, { passive: false });
+
+function fit() {
+  drawDiagram();
+  const area = $("scene").getBBox();
+  if (!svg.clientWidth || !area.width) return;
+  view.k = Math.min(1.25, (svg.clientWidth - 24) / area.width, (svg.clientHeight - 24) / area.height);
+  view.x = 12 - area.x * view.k;
+  view.y = 12 - area.y * view.k;
+  redraw();
+}
+
+function startView() {
+  // Zoom out a little if the diagram is too wide, but keep it readable.
+  const right = Object.values(homes).reduce((most, box) => Math.max(most, box.x + box.w), 0);
+  const k = svg.clientWidth && right ? (svg.clientWidth - 24) / right : 1;
+  Object.assign(view, { x: 0, y: 0, k: Math.min(1, Math.max(0.65, k)) });
+}
+
+/* ---------- Code, locals and controls ---------- */
+const TOKENS = /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(\d[\w.]*)\b|\b(and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield|None|True|False)\b/g;
+function highlight(line) {
+  let out = "", end = 0;
+  for (const m of line.matchAll(TOKENS)) {
+    const css = m[1] ? "com" : m[2] ? "str" : m[3] ? "num" : "kw";
+    out += esc(line.slice(end, m.index)) + `<span class="${css}">${esc(m[0])}</span>`;
+    end = m.index + m[0].length;
+  }
+  return out + esc(line.slice(end));
+}
+$("code").innerHTML = DATA.code.map((line, i) => `<div><i>${i + 1}</i>${highlight(line)}</div>`).join("");
+
+function drawLocals(step) {
+  $("locals").innerHTML = step.locals.map((index) => {
+    const [name, entry] = DATA.pool[index];
+    if (!entry.rows) return `<div>${esc(name)} = ${esc(entry.text)}</div>`;
+    const rows = entry.rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
+    const more = entry.hidden ? `<div>... ${entry.hidden} more</div>` : "";
+    return `<div><b>${esc(name)}</b>${rows ? "" : " is empty"}</div><table>${rows}</table>${more}`;
+  }).join("") || "No locals at this step.";
+}
+
+function describe(step) {
+  if (step.event === "line") return "";
+  if (step.event === "end") return " \u00b7 finished";
+  const { func, vars } = DATA.pool[step.frames[step.frames.length - 1]];
+  const value = vars[vars.length - 1][1];
+  const text = "ref" in value ? DATA.pool[step.heap[value.ref]].type : cut(value.text, 40);
+  return ` \u00b7 ${func} ${step.event.startsWith("Yield") ? "yields" : "returns"} ${text}`;
+}
+
+function show(index) {
+  current = Math.min(DATA.steps.length - 1, Math.max(0, index));
+  const step = DATA.steps[current], total = DATA.steps.length;
+  $("slider").value = current + 1;
+  $("where").textContent = `Step ${current + 1} of ${total}${describe(step)}`;
+  $("output").textContent = Array.from(DATA.output).slice(0, step.printed).join("");
+  $("output").scrollTop = $("output").scrollHeight;
+  $("call").textContent = step.call;
+  $("first").disabled = $("prev").disabled = current === 0;
+  $("next").disabled = $("last").disabled = current === total - 1;
+  const code = $("code"), old = code.querySelector(".now"), line = code.children[step.line - 1];
+  if (old) old.classList.remove("now");
+  if (line) {
+    line.classList.add("now");
+    const space = line.offsetHeight * 2;
+    if (line.offsetTop < code.scrollTop + space) code.scrollTop = line.offsetTop - space;
+    else if (line.offsetTop + space > code.scrollTop + code.clientHeight)
+      code.scrollTop = line.offsetTop + space - code.clientHeight;
+  }
+  drawLocals(step);
+  redraw();
+}
+
+function openPanel(name) {
+  for (const tab of document.querySelectorAll("[role=tab]"))
+    tab.setAttribute("aria-selected", tab.dataset.panel === name);
+  for (const panel of document.querySelectorAll(".panel")) panel.hidden = panel.id !== name;
+  $("tools").style.visibility = name === "diagram" ? "" : "hidden";
+}
+
+$("first").onclick = () => show(0);
+$("prev").onclick = () => show(current - 1);
+$("next").onclick = () => show(current + 1);
+$("last").onclick = () => show(DATA.steps.length - 1);
+$("slider").max = DATA.steps.length;
+$("slider").disabled = DATA.steps.length === 1;
+$("slider").oninput = (event) => show(event.target.value - 1);
+$("in").onclick = () => zoom(1.2);
+$("out").onclick = () => zoom(1 / 1.2);
+$("fit").onclick = fit;
+$("reset").onclick = () => { moved = {}; movedFrames = {}; homes = planHomes(); startView(); redraw(); };
+for (const tab of document.querySelectorAll("[role=tab]")) tab.onclick = () => openPanel(tab.dataset.panel);
+window.addEventListener("keydown", (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const target = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: DATA.steps.length - 1 }[event.key];
+  if (target === undefined) return;
+  event.preventDefault();
+  show(target);
+});
+
+$("summary").textContent = DATA.summary;
+$("printed").hidden = !DATA.output;
+openPanel("diagram");
+startView();
+show(0);
+window.focus();
+</script>
+</body>
+</html>
