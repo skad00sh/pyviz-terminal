@@ -348,7 +348,7 @@ def render_frames(step, run):
             for name, value in frame["vars"]
         ]
         if index < last:
-            line = [(frame["func"], "muted")]
+            line = [(clean(frame["label"]), "muted")]
             for name, value in variables:
                 line += [(f"  {name}=", "muted"), value]
             lines.append(line)
@@ -356,7 +356,7 @@ def render_frames(step, run):
             if index == 0 and more:
                 lines.append([(f"… {more} more calls", "muted")])
             continue
-        lines.append([(frame["func"], "title")])
+        lines.append([(clean(frame["label"]), "title")])
         size = max([text_width(name) for name, _ in variables], default=0)
         for name, value in variables:
             # A name with a space is the result, not a variable.
@@ -389,7 +389,7 @@ def render_title(steps, current, run):
         verb = "yields" if step["event"].startswith("Yield") else "returns"
         _, value = step["frames"][-1]["vars"][-1]
         text, _ = frame_value(value, step, run)
-        line.append((f" · {step['func']} {verb} {text}", "result"))
+        line.append((f" · {clean(step['frames'][-1]['label'])} {verb} {text}", "result"))
     if step.get("call"):
         line.append((f"   {clean(step['call'])}", ""))
     return line

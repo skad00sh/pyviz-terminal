@@ -23,20 +23,26 @@
   }
   button:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
   button:disabled { opacity: .4; cursor: default; }
-  button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-  #controls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #controls { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+  #controls button { padding: 6px 2px; }
+  #pace { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; color: var(--muted); }
+  #where { flex: 1 0 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pace label { display: flex; align-items: center; gap: 6px; }
+  #pace input { accent-color: var(--blue); margin: 0; }
+  select { font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
   #next { background: var(--blue); border-color: var(--blue); color: #fff; }
   #next:hover:not(:disabled) { color: #fff; background: #1d4ed8; }
   #slider { width: 100%; margin: 12px 0 4px; accent-color: var(--blue); }
-  #where { color: var(--muted); }
   #call { font-weight: 600; min-height: 0; }
   #code {
     flex: 1; min-height: 0; overflow: auto; margin: 8px 0; padding: 8px 0;
     background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;
-    font: 13px/1.55 var(--mono); position: relative;
+    font: 13px/1.55 var(--mono); position: relative; isolation: isolate;
   }
   #code div { white-space: pre; padding-right: 12px; width: max-content; min-width: 100%; border-left: 3px solid transparent; }
-  #code div.now { background: var(--blue-soft); border-left-color: var(--blue); }
+  #code b { position: absolute; z-index: -1; top: 0; left: 0; min-width: 100%; background: var(--blue-soft); border-left: 3px solid var(--blue); }
+  .animated #code b { transition: transform .3s ease; }
   #code i { display: inline-block; width: 42px; padding-right: 12px; text-align: right; color: #94a3b8; font-style: normal; }
   .kw { color: #1d4ed8; font-weight: 600; } .str { color: #0f766e; }
   .num { color: #b45309; } .com { color: #64748b; }
@@ -58,6 +64,21 @@
   svg .index { font-size: 10px; fill: var(--muted); }
   svg .box { cursor: move; }
   svg .box:hover rect { stroke-width: 2; }
+  #calls { flex: none; border-top: 1px solid var(--line); }
+  #calls[hidden] { display: none; }
+  #calls header { display: flex; align-items: baseline; gap: 12px; padding: 6px 0; color: var(--muted); font-size: 12px; }
+  #calls h2 { flex: none; font: 600 14px system-ui, sans-serif; color: var(--ink); margin: 0; }
+  #tree { overflow: auto; max-height: 34vh; }
+  #tree svg { cursor: default; touch-action: auto; margin: 0 auto; }
+  #tree .call { cursor: pointer; }
+  #tree .call:hover rect { stroke-width: 2.5; }
+  #tree .running text { fill: #fff; }
+  .animated #tree .new { animation: appear .5s ease; }
+  @keyframes appear { from { opacity: 0; } }
+  svg .note { fill: #0f766e; }
+  svg .calls { font-weight: 700; fill: #1d4ed8; }
+  svg .weight { font-size: 11px; fill: #b45309; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+  svg .mark { font: 600 11px system-ui, sans-serif; fill: #fff; }
   svg .result { font-weight: 700; fill: #b45309; }
   #locals { padding: 12px 4px; font: 13px/1.5 var(--mono); }
   #printed { margin: 0 0 8px; }
@@ -80,10 +101,18 @@
 <section>
   <div id="controls">
     <button id="first">First</button><button id="prev">Prev</button>
+    <button id="play" title="Space">Play</button>
     <button id="next">Next</button><button id="last">Last</button>
   </div>
   <input id="slider" type="range" min="1" aria-label="Step">
-  <div id="where"></div>
+  <div id="pace">
+    <span id="where"></span>
+    <label>Speed <select id="speed">
+      <option value="0.5">0.5x</option><option value="1" selected>1x</option>
+      <option value="2">2x</option><option value="4">4x</option>
+    </select></label>
+    <label><input id="animate" type="checkbox"> Animate</label>
+  </div>
   <div id="call"></div>
   <div id="code"></div>
   <div id="printed"><h2>Output so far</h2><pre id="output" tabindex="0"></pre></div>
@@ -94,6 +123,7 @@
     <button role="tab" data-panel="diagram">Frames &amp; objects</button>
     <button role="tab" data-panel="locals">Locals</button>
     <span id="tools">
+      <button id="lists" hidden></button>
       <button id="out" aria-label="Zoom out">&minus;</button>
       <button id="in" aria-label="Zoom in">+</button>
       <button id="fit">Fit</button>
@@ -103,17 +133,116 @@
   <div class="panel" id="diagram"><svg id="svg"></svg>
     <div id="hint">Drag boxes to move them, drag the background to pan</div></div>
   <div class="panel" id="locals" hidden></div>
+  <div id="calls" hidden>
+    <header><h2>Call tree</h2><span>Blue: running, outlined: waiting, green: returned. Click one to go to it.</span></header>
+    <div id="tree"></div>
+  </div>
 </section>
 <script type="application/json" id="data">__DATA__</script>
 <script>
 "use strict";
 const DATA = JSON.parse(document.getElementById("data").textContent);
 const $ = (id) => document.getElementById(id);
+
+/* ---------- Graphs ---------- */
+// Adjacency lists can be drawn as graphs or as the lists they are. Each step
+// has a heap for both, and everything below only looks at step.heap.
+const NODE_R = 17, NODE_GAP = 84;
+let asGraphs = Object.keys(DATA.graphs).length > 0;
+for (const step of DATA.steps) {
+  step.lists = step.heap;
+  if (!step.kept) continue;
+  step.drawn = {};
+  for (const id of step.kept) {
+    step.drawn[id] = step.heap[id];
+    if (!(id in step.graphs)) continue;
+    const { type, hidden } = DATA.pool[step.heap[id]];
+    step.drawn[id] = DATA.pool.push({ type, hidden, kind: "graph", items: [], id, ...DATA.pool[step.graphs[id]] }) - 1;
+  }
+}
+function chooseHeaps() {
+  for (const step of DATA.steps) step.heap = (asGraphs && step.drawn) || step.lists;
+}
+chooseHeaps();
+
+function placeGraph({ nodes, edges }) {
+  // Parts that are not connected go next to each other, largest first.
+  const part = Object.fromEntries(nodes.map((name) => [name, [name]]));
+  for (const [from, to] of edges) {
+    if (part[from] === part[to]) continue;
+    const joined = part[from].concat(part[to]);
+    for (const name of joined) part[name] = joined;
+  }
+  const parts = [...new Set(Object.values(part))].sort((a, b) => b.length - a.length), at = {};
+  let right = 0, column = 0;
+  for (const names of parts) {
+    const inside = new Set(names), spots = placeNodes({
+      nodes: nodes.filter((name) => inside.has(name)), edges: edges.filter(([from]) => inside.has(from)),
+    });
+    const xs = Object.values(spots).map((s) => s.x), ys = Object.values(spots).map((s) => s.y);
+    // Single nodes are stacked in columns of three.
+    const isSingle = names.length === 1, row = isSingle ? column++ % 3 : 0;
+    const left = Math.min(...xs) - (isSingle && row ? right - NODE_GAP : right), top = Math.min(...ys) - row * NODE_GAP;
+    for (const name of names) at[name] = { x: spots[name].x - left, y: spots[name].y - top };
+    if (!row) right += Math.max(...xs) - Math.min(...xs) + NODE_GAP;
+  }
+  return at;
+}
+
+function placeNodes({ nodes, edges }) {
+  // Nodes push each other away and edges pull them together, starting from a
+  // circle. It gives the same picture every time.
+  const n = nodes.length, at = {}, spots = nodes.map((name, i) => {
+    const angle = (2 * Math.PI * i) / n - Math.PI / 2, far = (NODE_GAP * n) / 5;
+    return (at[name] = { x: far * Math.cos(angle) * 1.2, y: far * Math.sin(angle) });
+  });
+  const rounds = n > 60 ? 120 : 400;
+  for (let round = 0; round < rounds; round++) {
+    const push = spots.map((spot) => ({ x: -spot.x * 0.02, y: -spot.y * 0.03 }));
+    spots.forEach((a, i) => spots.forEach((b, j) => {
+      if (i === j) return;
+      const dx = a.x - b.x, dy = a.y - b.y, far = Math.hypot(dx, dy) || 1;
+      const force = NODE_GAP ** 2 / far ** 2;
+      push[i].x += dx * force; push[i].y += dy * force;
+    }));
+    for (const [from, to] of edges) {
+      const a = at[from], b = at[to], dx = b.x - a.x, dy = b.y - a.y, pull = Math.hypot(dx, dy) / NODE_GAP / 2;
+      const i = spots.indexOf(a), j = spots.indexOf(b);
+      push[i].x += dx * pull; push[i].y += dy * pull;
+      push[j].x -= dx * pull; push[j].y -= dy * pull;
+    }
+    const most = NODE_GAP * 0.4 * (1 - round / rounds);
+    spots.forEach((spot, i) => {
+      const size = Math.hypot(push[i].x, push[i].y) || 1, step = Math.min(size, most) / size;
+      spot.x += push[i].x * step; spot.y += push[i].y * step;
+    });
+  }
+  return at;
+}
+const VISITED = [["green", "#99f6e4"], ["yellow", "#fde68a"]];
+const GRAPHS = {};
+for (const [id, graph] of Object.entries(DATA.graphs)) {
+  const at = placeGraph(graph), spots = Object.values(at);
+  const left = Math.min(...spots.map((s) => s.x)) - 44, top = Math.min(...spots.map((s) => s.y)) - 30;
+  for (const spot of spots) { spot.x -= left; spot.y -= top; }
+  GRAPHS[id] = {
+    ...graph, at, names: [],
+    w: Math.max(...spots.map((s) => s.x)) + 44, h: Math.max(...spots.map((s) => s.y)) + NODE_R + 46,
+  };
+  for (const step of DATA.steps)
+    for (const [name] of step.graphs[id] === undefined ? [] : DATA.pool[step.graphs[id]].marks)
+      if (!GRAPHS[id].names.includes(name)) GRAPHS[id].names.push(name);
+}
+// The index variables marked below lists; graphs mark nodes instead.
+const listMarks = (step) =>
+  step.marks.filter(([, id]) => id in step.heap && DATA.pool[step.heap[id]].kind === "sequence");
 const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /* ---------- Diagram: sizes ---------- */
 const CHAR = 7.3, ROW = 24, LABEL = 18, MARGIN = 16, TOP = 64;
+const MARK_TOP = 6, MARK_ROW = 19;
 const COLUMN_GAP = 56, OBJECT_GAP = 44, FRAME_GAP = 14, MAX_TEXT = 18;
+const INDENT = 22, MAX_INDENT = 6, MAX_LABEL = 26;
 const cut = (text, limit = MAX_TEXT) =>
   text.length <= limit ? text : text.slice(0, limit - 3) + "...";
 const valueText = (value) => ("ref" in value ? "" : cut(value.text));
@@ -122,10 +251,15 @@ const width = (text) => text.length * CHAR;
 function measure(obj) {
   const label = obj.type + (obj.hidden ? ` (+${obj.hidden} more)` : "");
   const box = { obj, label };
-  if (obj.kind === "sequence" || obj.kind === "set") {
+  if (obj.kind === "graph") {
+    box.label = `graph (${label})` + obj.visited.map(([name], i) => ` \u00b7 ${VISITED[i][0]}: in ${name}`).join("");
+    box.boxW = GRAPHS[obj.id].w;
+    box.h = LABEL + GRAPHS[obj.id].h;
+  } else if (obj.kind === "sequence" || obj.kind === "set") {
     box.cells = obj.items.map(([, v]) => Math.max(30, width(valueText(v)) + 14));
     box.indexH = obj.kind === "sequence" && obj.items.length ? 14 : 0;
-    box.boxW = Math.max(30, box.cells.reduce((a, b) => a + b, 0));
+    box.starts = [];
+    box.boxW = Math.max(30, box.cells.reduce((sum, w) => { box.starts.push(sum); return sum + w; }, 0));
     box.h = LABEL + ROW + box.indexH;
   } else {
     box.keyW = 14 + Math.max(0, ...obj.items.map(([k]) => width(cut(String(k)))));
@@ -137,15 +271,30 @@ function measure(obj) {
   return box;
 }
 
+function frameRows(frame) {
+  // [name, value, style]: variables, results of finished calls, the call
+  // this one waits for, and last what it returns.
+  const rows = frame.vars.map(([name, value]) => [name, value, ""]);
+  // A name with a space is the result, not a variable.
+  const result = rows.length && rows[rows.length - 1][0].includes(" ") ? [rows.pop()] : [];
+  for (const [call, text] of frame.notes) rows.push([`${cut(call, MAX_LABEL)} returned`, { text }, "note"]);
+  if (frame.calls) rows.push([`calls ${cut(frame.calls, MAX_LABEL)}`, { text: "" }, "calls"]);
+  for (const [name, value] of result) rows.push([name, value, "result"]);
+  return rows;
+}
+const rowName = ([name, , style]) => (style ? name : cut(name));
+
 function frameWidth(frame) {
-  const names = frame.vars.map(([k]) => width(cut(k)));
-  const values = frame.vars.map(([, v]) => width(valueText(v)));
-  return Math.max(130, Math.max(0, ...names) + Math.max(0, ...values) + 44,
-    width(cut(frame.func, 28)) + 20);
+  // Each row is as wide as its own name and value.
+  const rows = frameRows(frame).map((row) => width(rowName(row)) + width(valueText(row[1])) + 44);
+  return Math.max(130, ...rows, width(cut(frame.label, MAX_LABEL)) + 24);
 }
 // One width for the whole run, so objects do not shift between steps.
 const FRAME_W = Math.max(130, ...DATA.pool.filter((p) => p.vars).map(frameWidth));
-const OBJECTS_X = MARGIN + FRAME_W + 80;
+// Each call is drawn a little to the right of the one that made it.
+const indent = (depth) => Math.min(depth, MAX_INDENT) * INDENT;
+const DEEPEST = Math.max(...DATA.steps.map((step) => step.frames.length)) - 1;
+const OBJECTS_X = MARGIN + indent(DEEPEST) + FRAME_W + 80;
 
 /* ---------- Diagram: layout ---------- */
 let moved = {};       // Positions of objects the user dragged.
@@ -159,8 +308,10 @@ function overlaps(a, b, gap = 8) {
 
 // The largest size each object reaches, and the steps in which it is shown
 // (one bit per step), so that a growing list never runs into its neighbours.
-const SIZE = {}, SHOWN = {};
-{
+// Lists also need room for the index variables that are marked below them.
+const SIZE = {}, SHOWN = {}, MARKED = {};
+function measureRun() {
+  for (const known of [SIZE, SHOWN, MARKED]) for (const id in known) delete known[id];
   const measured = DATA.pool.map((item) => (item.items ? measure(item) : null));
   DATA.steps.forEach((step, i) => {
     for (const [id, index] of Object.entries(step.heap)) {
@@ -170,12 +321,17 @@ const SIZE = {}, SHOWN = {};
       (SHOWN[id] ??= []).push(i);
     }
   });
+  for (const step of DATA.steps)
+    for (const [name, id] of listMarks(step))
+      if (!(MARKED[id] ??= []).includes(name)) MARKED[id].push(name);
+  for (const id in MARKED) SIZE[id].h += MARK_TOP + MARK_ROW * MARKED[id].length;
   for (const id in SHOWN) {
     const bits = new Uint32Array(Math.ceil(DATA.steps.length / 32));
     for (const i of SHOWN[id]) bits[i >> 5] |= 1 << (i & 31);
     SHOWN[id] = bits;
   }
 }
+measureRun();
 const together = (a, b) => SHOWN[a].some((bits, i) => bits & SHOWN[b][i]);
 
 function links(step) {
@@ -262,6 +418,9 @@ function planHomes() {
   const order = [...inTime].sort((a, b) => score(b) - score(a));
   // Of the best few, start with the earliest, since that is seen first.
   if (order.length) order.unshift(inTime.find((shape) => score(shape) >= 0.85 * score(order[0])));
+  // A graph is what its program is about, so it comes first.
+  if (asGraphs)
+    for (const id in GRAPHS) done.push((homes[id] = freeSpot({ id, x: OBJECTS_X, y: TOP, ...SIZE[id] }, done)));
   for (const { shape } of order) {
     const added = new Set();
     if (Object.keys(shape.children).every((id) => homes[id])) continue;
@@ -286,7 +445,8 @@ function layout(step) {
   const boxes = {};
   for (const [id, index] of Object.entries(step.heap)) {
     const { x, y } = moved[id] || homes[id];
-    boxes[id] = Object.assign(measure(DATA.pool[index]), { id, x, y });
+    const box = (boxes[id] = Object.assign(measure(DATA.pool[index]), { id, x, y }));
+    if (box.starts) box.starts = box.starts.map((start) => x + start);
   }
   return boxes;
 }
@@ -355,18 +515,15 @@ function route(dot, target, boxes) {
   return { curve: best, dashed: back && BACKWARD.has(dot.key) };
 }
 
-function arrow(dot, target, boxes) {
-  const { curve, dashed } = route(dot, target, boxes);
-  const kind = dot.box ? "object" : dot.active ? "active" : "waiting";
-  const color = COLORS[kind];
-  const c = curve.map((n) => n.toFixed(1));
+function drawArrow({ curve, dashed, kind }, opacity = 1) {
+  const color = COLORS[kind], c = curve.map((n) => n.toFixed(1));
   return `<g pointer-events="none"><circle cx="${c[0]}" cy="${c[1]}" r="3.5" fill="${color}"/>` +
     `<path d="M${c[0]} ${c[1]}C${c.slice(2).join(" ")}" stroke="${color}" stroke-width="1.5" fill="none"` +
-    `${dashed ? ' stroke-dasharray="5 3"' : ""} marker-end="url(#${kind})"/></g>`;
+    `${dashed ? ' stroke-dasharray="5 3"' : ""} opacity="${opacity}" marker-end="url(#${kind})"/></g>`;
 }
 
 /* ---------- Diagram: drawing ---------- */
-const COLORS = { active: "#2563eb", waiting: "#94a3b8", object: "#0d9488" };
+const COLORS = { active: "#2563eb", waiting: "#94a3b8", object: "#0d9488", result: "#b45309" };
 const MARKERS = "<defs>" + Object.entries(COLORS).map(([id, color]) =>
   `<marker id="${id}" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0V6L6 3z" fill="${color}"/></marker>`).join("") + "</defs>";
 const label = (x, y, text, css = "", end = false) =>
@@ -374,77 +531,313 @@ const label = (x, y, text, css = "", end = false) =>
 const rect = (x, y, w, h, fill, stroke) =>
   `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="${stroke}"/>`;
 
-function drawObject(box, dots) {
+const flash = (x, y, w, h, strength) =>
+  `<rect x="${x + 1}" y="${y + 1}" width="${w - 2}" height="${h - 2}" fill="#fcd34d" opacity="${strength.toFixed(2)}"/>`;
+const mix = (a, b, t) => a * (1 - t) + b * t; // Exactly b at the end.
+
+// Arrows belong to a variable or item, so they can be followed from one step
+// to the next. Items of a list go by position, and the others by name.
+const itemId = (box, i) => `${box.id}/${box.cells ? i : box.obj.items[i][0]}`;
+const frameId = (step, i) => {
+  const { call, label } = DATA.pool[step.frames[i]];
+  return call === null ? `${i}:${label}` : `call ${call}`;
+};
+
+function callArrow(from, to, isBack) {
+  // From a frame down to the call it made, or back up with the result.
+  const kind = isBack ? "result" : "active", x = from.x + INDENT / 2, y = from.y + from.h, middle = to.y + 12;
+  let path = [[x, y + 1], [x, middle], [to.x - 1, middle]];
+  if (to.x < x + 6 || middle < y + 6) {
+    // Without an indent, or when dragged elsewhere.
+    path = [[from.x + FRAME_W / 2, y + 1], [to.x + FRAME_W / 2, to.y - 1]];
+  }
+  if (isBack) path.reverse();
+  return `<path pointer-events="none" d="M${path.map((point) => point.join(" ")).join("L")}" fill="none"` +
+    ` stroke="${COLORS[kind]}" stroke-width="1.5" marker-end="url(#${kind})"/>`;
+}
+
+// The draw functions add a dot for each arrow to start from. "change" says
+// what is new since the last step, and is missing if nothing moves.
+const nodeName = (name) => cut(name.replace(/^'(.*)'$/, "$1"), 10);
+function drawGraph({ obj, x, y, label: title }, change) {
+  const { at, directed, w, h } = GRAPHS[obj.id], top = y + LABEL;
+  const old = change && change.was.obj;
+  // The color of a node, by the last of the collections it is in.
+  const colorOf = (graph, node) =>
+    graph.visited.reduce((color, [, nodes], i) => (nodes.includes(node) ? VISITED[i][1] : color), "#fff");
+  const key = ([from, to]) => `${from}>${to}`, before = new Set(old ? old.edges.map(key) : []);
+  const pairs = new Set(obj.edges.map(key)), isActive = ([from, to]) => obj.active && key([from, to]) === key(obj.active);
+  let out = label(x, y + 12, title, "type") +
+    `<rect x="${x}" y="${top}" width="${w}" height="${h}" rx="8" fill="#fff" stroke="#cbd5e1"/>`;
+  // The edge being followed is drawn last, on top of its way back.
+  for (const edge of [...obj.edges].sort((a, b) => !!isActive(a) - !!isActive(b))) {
+    const [from, to, weight] = edge, a = at[from], b = at[to], on = isActive(edge);
+    const ax = x + a.x, ay = top + a.y, bx = x + b.x, by = top + b.y, far = Math.hypot(bx - ax, by - ay) || 1;
+    const ux = (bx - ax) / far, uy = (by - ay) / far, color = on ? "#2563eb" : "#94a3b8";
+    const isNew = old && !before.has(key(edge));
+    const style = `fill="none" stroke="${isNew ? "#f59e0b" : color}" stroke-width="${on || isNew ? 3 : 1.5}" opacity="${isNew ? change.t.toFixed(2) : 1}"`;
+    if (from === to) {
+      out += `<path d="M${ax - 8} ${ay - NODE_R + 2}C${ax - 22} ${ay - 46} ${ax + 22} ${ay - 46} ${ax + 8} ${ay - NODE_R + 2}" ${style}/>`;
+      continue;
+    }
+    // Two edges in opposite directions bend away from each other.
+    const bend = directed && pairs.has(key([to, from])) ? 14 : 0;
+    const mx = (ax + bx) / 2 - uy * bend, my = (ay + by) / 2 + ux * bend, end = NODE_R + (directed ? 3 : 0);
+    const head = directed ? ` marker-end="url(#${on ? "active" : "waiting"})"` : "";
+    out += `<path d="M${ax + ux * NODE_R} ${ay + uy * NODE_R}Q${mx} ${my} ${bx - ux * end} ${by - uy * end}" ${style}${head}/>`;
+    if (weight !== null && (directed || on || from < to || !pairs.has(key([to, from]))))
+      out += `<text x="${mx - uy * 9}" y="${my + ux * 9 + 4}" class="weight" text-anchor="middle">${esc(cut(weight, 8))}</text>`;
+  }
+  for (const name of obj.nodes) {
+    const cx = x + at[name].x, cy = top + at[name].y, text = nodeName(name), rx = Math.max(NODE_R, width(text) / 2 + 6);
+    const isMarked = obj.marks.some(([, node]) => node === name);
+    if (old && colorOf(obj, name) !== colorOf(old, name))
+      out += `<rect x="${cx - rx - 5}" y="${cy - NODE_R - 5}" width="${2 * rx + 10}" height="${2 * NODE_R + 10}" rx="${NODE_R + 5}" fill="#fcd34d" opacity="${change.glow.toFixed(2)}"/>`;
+    out += `<rect x="${cx - rx}" y="${cy - NODE_R}" width="${2 * rx}" height="${2 * NODE_R}" rx="${NODE_R}" fill="${colorOf(obj, name)}"` +
+      ` stroke="${isMarked ? "#2563eb" : "#0d9488"}" stroke-width="${isMarked ? 2.5 : 1.5}"/>` +
+      `<text x="${cx}" y="${cy + 4}" text-anchor="middle">${esc(text)}</text>`;
+  }
+  return `<g class="box" data-object="${obj.id}">${out}</g>`;
+}
+
+function drawObject(box, dots, change) {
+  if (box.obj.kind === "graph") return drawGraph(box, change);
   const { obj, x, y } = box, top = y + LABEL, line = "#5eaaa2";
-  let out = label(x, y + 12, box.label, "type");
-  const show = (key, value, cx, tx, middle) => {
-    if ("ref" in value) dots.push({ x: cx, y: middle, ref: value.ref, box, key });
+  let out = label(x, y + 12, box.label, "type"), sliding = "";
+  const show = (i, value, cx, tx, middle) => {
+    if ("ref" in value) dots.push({ id: itemId(box, i), x: cx, y: middle, ref: value.ref, box, key: obj.items[i][0] });
     else out += label(tx, middle + 4, valueText(value));
+  };
+  const light = (i, cx, cy, w, h) => {
+    if (change && change.fresh.has(i)) out += flash(cx, cy, w, h, change.glow);
   };
   if (!obj.items.length) {
     out += rect(x, top, box.boxW, ROW, "#fff", line) + label(x + 5, top + 16, "empty", "index");
   } else if (box.cells) {
-    let cx = x;
     obj.items.forEach(([key, value], i) => {
-      out += rect(cx, top, box.cells[i], ROW + box.indexH, "#fff", line);
+      const cx = box.starts[i], w = box.cells[i], h = ROW + box.indexH, from = change && change.slides.get(i);
+      out += rect(cx, top, w, h, "#fff", line);
+      light(i, cx, top, w, h);
       if (box.indexH) out += label(cx + 4, top + 11, key, "index");
-      show(key, value, cx + box.cells[i] / 2, cx + 7, top + box.indexH + ROW / 2);
-      cx += box.cells[i];
+      if (from === undefined || "ref" in value) return show(i, value, cx + w / 2, cx + 7, top + box.indexH + ROW / 2);
+      // Items moving left go over the others, so that both stay readable.
+      const at = mix(change.was.starts[from], cx, change.t);
+      const lift = Math.sin(Math.PI * change.t) * (from > i ? -24 : 0);
+      sliding += rect(at + 1, top + box.indexH + lift, w - 2, ROW - 1, "#fde68a", line) +
+        label(at + 7, top + box.indexH + ROW / 2 + 4 + lift, valueText(value));
     });
   } else {
     obj.items.forEach(([key, value], i) => {
       const rowY = top + i * ROW, vx = x + box.keyW;
       out += rect(x, rowY, box.keyW, ROW, "#ccfbf1", line) + rect(vx, rowY, box.valueW, ROW, "#fff", line);
+      light(i, vx, rowY, box.valueW, ROW);
       out += label(x + 7, rowY + 16, cut(String(key)));
-      show(key, value, vx + box.valueW / 2, vx + 7, rowY + ROW / 2);
+      show(i, value, vx + box.valueW / 2, vx + 7, rowY + ROW / 2);
     });
   }
-  return `<g class="box" data-object="${box.id}">${out}</g>`;
+  return `<g class="box" data-object="${box.id}">${out}${sliding}</g>`;
 }
 
-function drawFrames(step, dots) {
-  let out = "", y = TOP;
+function drawFrames(step, dots, changeOf = () => null) {
+  const parts = {}, isReturn = step.event === "Return value";
+  let y = TOP, note = "", caller = null;
   step.frames.forEach((index, i) => {
     const frame = DATA.pool[index], active = i === step.frames.length - 1;
-    const h = ROW * (frame.vars.length + 1) + 6;
-    const at = movedFrames[i] || { x: MARGIN, y };
+    const id = frameId(step, i), change = changeOf(id, frame);
+    const rows = frameRows(frame), h = ROW * (rows.length + 1) + 6;
+    const at = { ...(movedFrames[i] || { x: MARGIN + indent(i), y }), h };
     let body = rect(at.x, at.y, FRAME_W, h, active ? "#dbeafe" : "#f8fafc", active ? "#2563eb" : "#cbd5e1");
-    body += label(at.x + 8, at.y + 17, cut(frame.func, 28), "head");
-    frame.vars.forEach(([name, value], row) => {
+    body += label(at.x + 8, at.y + 17, cut(frame.label, MAX_LABEL), "head");
+    rows.forEach((item, row) => {
+      const [name, value, style] = item;
       const rowY = at.y + (row + 1) * ROW, right = at.x + FRAME_W - 10;
-      // A name with a space is the result row, not a variable.
-      body += label(at.x + 10, rowY + 17, cut(name), name.includes(" ") ? "result" : "");
-      if ("ref" in value) dots.push({ x: right, y: rowY + 13, ref: value.ref, active });
+      if (change && change.fresh.has(row)) body += flash(at.x + 3, rowY, FRAME_W - 6, ROW, change.glow);
+      body += label(at.x + 10, rowY + 17, rowName(item), style);
+      if ("ref" in value) dots.push({ id: `${id}/${name}`, x: right, y: rowY + 13, ref: value.ref, active });
       else body += label(right, rowY + 17, valueText(value), "", true);
     });
-    out += `<g class="box" data-frame="${i}" data-x="${at.x}" data-y="${at.y}">${body}</g>`;
+    const link = caller && !(i === 1 && step.hidden) ? callArrow(caller, at, isReturn && active) : "";
+    caller = at;
+    parts[id] = `${link}<g class="box" data-frame="${i}" data-x="${at.x}" data-y="${at.y}">${body}</g>`;
     if (!movedFrames[i]) y += h + FRAME_GAP;
     if (i === 0 && step.hidden) {
-      out += label(MARGIN + 8, y + 4, `... ${step.hidden} more calls ...`, "type");
+      note = label(MARGIN + 8, y + 4, `... ${step.hidden} more calls ...`, "type");
       y += 18;
     }
   });
-  return out;
+  return { parts, note, running: caller };
 }
 
+const MARK_COLORS = ["#2563eb", "#b45309", "#7c3aed", "#0f766e"];
+function drawMark({ x, top, name, row, tint = row }, opacity = 1) {
+  const w = width(cut(name)) + 10, y = top + MARK_TOP + row * MARK_ROW, color = MARK_COLORS[tint % MARK_COLORS.length];
+  return `<g pointer-events="none" opacity="${opacity}"><path d="M${x} ${top + 1}l4 6h-8z" fill="${color}"/>` +
+    `<path d="M${x} ${top + 4}V${y + 2}" stroke="${color}" stroke-width="1.5"/>` +
+    `<rect x="${x - w / 2}" y="${y}" width="${w}" height="16" rx="4" fill="${color}"/>` +
+    `<text x="${x}" y="${y + 12}" class="mark" text-anchor="middle">${esc(cut(name))}</text></g>`;
+}
+
+/* ---------- Diagram: one step, or the way from one to the next ---------- */
 let current = 0, boxes = {};
 const view = { x: 0, y: 0, k: 1 };
 const svg = $("svg");
 
+function scene(step) {
+  // Where everything is in one step.
+  const boxes = layout(step), list = Object.values(boxes), dots = [];
+  drawFrames(step, dots);
+  for (const box of list) drawObject(box, dots);
+  const arrows = new Map(), marks = new Map();
+  for (const dot of dots) {
+    if (!boxes[dot.ref]) continue;
+    const kind = dot.box ? "object" : dot.active ? "active" : "waiting";
+    arrows.set(dot.id, { ...route(dot, boxes[dot.ref], list), kind });
+  }
+  for (const box of list) {
+    if (box.obj.kind !== "graph") continue;
+    const { at, names } = GRAPHS[box.id], rows = {};
+    for (const [name, node] of box.obj.marks) {
+      const row = (rows[node] = (rows[node] ?? -1) + 1);
+      marks.set(`${box.id}/${name}`, {
+        name, row, tint: names.indexOf(name), x: box.x + at[node].x, top: box.y + LABEL + at[node].y + NODE_R,
+      });
+    }
+  }
+  for (const [name, id, place] of listMarks(step)) {
+    const box = boxes[id];
+    marks.set(`${id}/${name}`, {
+      name, row: MARKED[id].indexOf(name), top: box.y + box.h, x: box.starts[place] + box.cells[place] / 2,
+    });
+  }
+  return { step, boxes, arrows, marks };
+}
+
+const sameValue = (a, b) => a.ref === b.ref && a.text === b.text;
+function compare(items, old, isList) {
+  // Which items are new, and which ones of a list came from another place.
+  const fresh = new Set(), slides = new Map();
+  if (items === old) return { fresh, slides };
+  if (!isList) {
+    const before = new Map(old);
+    items.forEach(([key, value], i) => {
+      if (!before.has(key) || !sameValue(before.get(key), value)) fresh.add(i);
+    });
+    return { fresh, slides };
+  }
+  const differs = (i) => !(items[i] && old[i] && sameValue(items[i][1], old[i][1]));
+  const gone = old.map((_, i) => i).filter(differs);
+  items.forEach(([, value], i) => {
+    if (!differs(i)) return;
+    const at = gone.findIndex((j) => sameValue(old[j][1], value));
+    if (at < 0) fresh.add(i);
+    else slides.set(i, gone.splice(at, 1)[0]);
+  });
+  return { fresh, slides };
+}
+
+function plan(was, now) {
+  // Everything that differs between two scenes, worked out once.
+  const objects = {}, frames = {}, origin = {};
+  for (const box of Object.values(now.boxes)) {
+    const old = was.boxes[box.id];
+    if (!old) continue;
+    const isList = box.obj.kind === "sequence";
+    objects[box.id] = { ...compare(box.obj.items, old.obj.items, isList), was: old };
+    for (const [to, from] of objects[box.id].slides) origin[`${box.id}/${to}`] = `${box.id}/${from}`;
+  }
+  was.step.frames.forEach((index, i) => { frames[frameId(was.step, i)] = frameRows(DATA.pool[index]); });
+  return { was, now, objects, frames, origin };
+}
+
+const faded = (part, opacity) => `<g opacity="${opacity.toFixed(2)}" pointer-events="none">${part}</g>`;
+function drawChange({ was, now, objects, frames, origin }, progress) {
+  // Movement ends first; the highlight of changed values fades out after it.
+  const p = Math.min(1, progress / 0.65), t = p < 0.5 ? 4 * p ** 3 : 1 - (2 - 2 * p) ** 3 / 2;
+  const glow = 1 - progress ** 3;
+  const old = drawFrames(was.step, []);
+  const next = drawFrames(now.step, [], (id, frame) =>
+    frames[id] && { ...compare(frameRows(frame), frames[id]), glow });
+  let out = next.note;
+  for (const id in old.parts) if (!next.parts[id]) out += faded(old.parts[id], 1 - t);
+  for (const id in next.parts) out += frames[id] ? next.parts[id] : faded(next.parts[id], t);
+  for (const box of Object.values(was.boxes)) if (!now.boxes[box.id]) out += faded(drawObject(box, []), 1 - t);
+  for (const box of Object.values(now.boxes)) {
+    const change = objects[box.id];
+    out += change ? drawObject(box, [], { ...change, t, glow }) : faded(drawObject(box, []), t);
+  }
+
+  // Arrows glide to a new target, grow out of their dot, or go back into it.
+  const between = (a, b, at) => a.map((n, i) => mix(n, b[i], at));
+  const atDot = (curve) => curve.map((_, i) => curve[i % 2]);
+  const left = new Map(was.arrows);
+  for (const [id, arrow] of now.arrows) {
+    const from = origin[id] || id, before = was.arrows.get(from);
+    left.delete(from);
+    const curve = between(before ? before.curve : atDot(arrow.curve), arrow.curve, t);
+    out += drawArrow({ ...arrow, curve }, before ? 1 : t.toFixed(2));
+  }
+  for (const arrow of left.values())
+    out += faded(drawArrow({ ...arrow, curve: between(arrow.curve, atDot(arrow.curve), t) }), 1 - t);
+
+  for (const [id, mark] of now.marks) {
+    const before = was.marks.get(id);
+    out += before ? drawMark({ ...mark, x: mix(before.x, mark.x, t), top: mix(before.top, mark.top, t) }) : drawMark(mark, t.toFixed(2));
+  }
+  for (const [id, mark] of was.marks) if (!now.marks.has(id)) out += drawMark(mark, (1 - t).toFixed(2));
+  return out;
+}
+
+function drawStep({ step, boxes, arrows, marks }) {
+  const { parts, note } = drawFrames(step, []);
+  return Object.values(parts).join("") + note +
+    Object.values(boxes).map((box) => drawObject(box, [])).join("") +
+    [...arrows.values()].map((arrow) => drawArrow(arrow)).join("") +
+    [...marks.values()].map((mark) => drawMark(mark)).join("");
+}
+
+let motion = null; // The change being shown, if any.
 function drawDiagram() {
-  const step = DATA.steps[current], dots = [];
-  boxes = layout(step);
-  const list = Object.values(boxes);
-  let out = label(MARGIN, 22, "Frames", "head") + drawFrames(step, dots);
-  if (list.length) out += label(OBJECTS_X, 22, "Objects", "head");
-  out += list.map((box) => drawObject(box, dots)).join("");
-  out += dots.filter((d) => boxes[d.ref]).map((d) => arrow(d, boxes[d.ref], list)).join("");
+  const now = motion ? motion.change.now : scene(DATA.steps[current]);
+  boxes = now.boxes;
+  const out = label(MARGIN, 22, "Frames", "head") +
+    (Object.keys(boxes).length ? label(OBJECTS_X, 22, "Objects", "head") : "") +
+    (motion ? drawChange(motion.change, motion.progress) : drawStep(now));
   svg.innerHTML = `${MARKERS}<g id="scene" transform="translate(${view.x} ${view.y}) scale(${view.k})">${out}</g>`;
+}
+
+let followed = 0; // Where the view was last panned to, unless by the user.
+function keepInView() {
+  // Where to pan so that the running call can be seen.
+  const { running } = drawFrames(DATA.steps[current], []), height = svg.clientHeight;
+  const top = running.y * view.k, bottom = (running.y + running.h) * view.k;
+  if (!height) return view.y;
+  const isOwnPlace = view.y !== followed;
+  followed = bottom - top > height - 24 ? Math.min(0, 24 - top) : Math.min(0, height - 12 - bottom);
+  // A place the user chose is kept for as long as the call is visible there.
+  if (isOwnPlace && top + view.y >= 12 && bottom + view.y <= height - 12) return view.y;
+  return followed;
+}
+
+function startMotion(from, to, length) {
+  const startY = view.y, endY = keepInView();
+  const mine = { change: plan(scene(from), scene(to)), progress: 0, endY };
+  let start = null;
+  const tick = (time) => {
+    if (motion !== mine) return; // Another step was chosen meanwhile.
+    start ??= time;
+    mine.progress = (time - start) / length;
+    view.y = mix(startY, endY, Math.min(1, mine.progress / 0.65));
+    if (mine.progress >= 1) motion = null;
+    else requestAnimationFrame(tick);
+    drawDiagram();
+  };
+  motion = mine;
+  requestAnimationFrame(tick);
 }
 
 let queued = false;
 function redraw() {
-  if (queued) return;
+  if (queued || motion) return; // A motion draws every frame itself.
   queued = true;
   requestAnimationFrame(() => { queued = false; drawDiagram(); });
 }
@@ -459,6 +852,7 @@ function grab(group) {
 }
 svg.addEventListener("pointerdown", (event) => {
   if (event.button !== 0 || drag) return;
+  if (motion) { motion = null; redraw(); }
   drag = {
     id: event.pointerId, px: event.clientX, py: event.clientY,
     group: event.target.closest(".box"), item: null,
@@ -519,6 +913,59 @@ function startView() {
   Object.assign(view, { x: 0, y: 0, k: Math.min(1, Math.max(0.65, k)) });
 }
 
+/* ---------- Call tree ---------- */
+const TREE_ROW = 46, NODE_H = 26, tree = { w: 0, h: 0, nodeW: 0, places: [] };
+// Functions that only ever return None, as in backtracking, show no result.
+const useful = new Set(DATA.calls.filter((c) => c.result !== null && c.result !== "None").map((c) => c.function));
+const callText = (call, done) =>
+  cut(call.label, MAX_LABEL) + (done && call.result !== null && useful.has(call.function) ? ` = ${cut(call.result, 12)}` : "");
+if (DATA.recursive) {
+  // Every call has its place from the start, so the tree grows without
+  // moving. Calls are in order, so each one comes after its caller.
+  const { calls } = DATA, spans = calls.map(() => []);
+  tree.nodeW = Math.max(...calls.map((call) => width(callText(call, true)))) + 18;
+  calls.forEach((call, i) => {
+    const depth = call.parent === null ? 0 : tree.places[call.parent].depth + 1;
+    tree.places.push({ depth, y: 4 + depth * TREE_ROW });
+    if (call.parent !== null) spans[call.parent].push(i);
+  });
+  let leaves = 0;
+  calls.forEach((_, i) => { if (!spans[i].length) tree.places[i].x = 4 + leaves++ * (tree.nodeW + 12); });
+  for (let i = calls.length - 1; i >= 0; i--)
+    if (spans[i].length) tree.places[i].x = (tree.places[spans[i][0]].x + tree.places[spans[i][spans[i].length - 1]].x) / 2;
+  tree.w = leaves * (tree.nodeW + 12) - 4;
+  tree.h = Math.max(...tree.places.map((place) => place.y)) + NODE_H + 4;
+  $("calls").hidden = false;
+}
+
+function drawTree(animated) {
+  if (!DATA.recursive) return;
+  const { frames } = DATA.steps[current], running = DATA.pool[frames[frames.length - 1]].call;
+  let lines = "", nodes = "";
+  DATA.calls.forEach((call, i) => {
+    if (call.start > current) return;
+    const { x, y } = tree.places[i], from = tree.places[call.parent], middle = x + tree.nodeW / 2;
+    const state = i === running ? "running" : call.last < current ? "done" : "waiting";
+    const [fill, line] = { running: ["#2563eb", "#2563eb"], waiting: ["#fff", "#2563eb"], done: ["#ccfbf1", "#5eaaa2"] }[state];
+    const isNew = call.start === current ? " new" : "";
+    if (from) lines += `<path class="${isNew}" d="M${from.x + tree.nodeW / 2} ${from.y + NODE_H}L${middle} ${y}" stroke="${line}" stroke-width="1.5"/>`;
+    nodes += `<g class="call ${state}${isNew}" data-step="${call.start}"><rect x="${x}" y="${y}" width="${tree.nodeW}" height="${NODE_H}" rx="6" fill="${fill}" stroke="${line}" stroke-width="1.5"/>` +
+      `<text x="${middle}" y="${y + 17}" text-anchor="middle">${esc(callText(call, call.end !== null && call.end <= current))}</text></g>`;
+  });
+  const area = $("tree"), k = Math.min(1, Math.max(0.7, (area.clientWidth - 16) / tree.w));
+  area.innerHTML = `<svg viewBox="0 0 ${tree.w} ${tree.h}" style="width:${tree.w * k}px;height:${tree.h * k}px">${lines}${nodes}</svg>`;
+  const place = tree.places[running];
+  if (place) area.scrollTo({
+    left: (place.x + tree.nodeW / 2) * k - area.clientWidth / 2,
+    top: (place.y + NODE_H / 2) * k - area.clientHeight / 2,
+    behavior: animated ? "smooth" : "auto",
+  });
+}
+$("tree").onclick = (event) => {
+  const node = event.target.closest(".call");
+  if (node) go(+node.dataset.step);
+};
+
 /* ---------- Code, locals and controls ---------- */
 const TOKENS = /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(\d[\w.]*)\b|\b(and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield|None|True|False)\b/g;
 function highlight(line) {
@@ -530,7 +977,7 @@ function highlight(line) {
   }
   return out + esc(line.slice(end));
 }
-$("code").innerHTML = DATA.code.map((line, i) => `<div><i>${i + 1}</i>${highlight(line)}</div>`).join("");
+$("code").innerHTML = DATA.code.map((line, i) => `<div><i>${i + 1}</i>${highlight(line)}</div>`).join("") + "<b hidden></b>";
 
 function drawLocals(step) {
   $("locals").innerHTML = step.locals.map((index) => {
@@ -543,16 +990,33 @@ function drawLocals(step) {
 }
 
 function describe(step) {
-  if (step.event === "line") return "";
   if (step.event === "end") return " \u00b7 finished";
-  const { func, vars } = DATA.pool[step.frames[step.frames.length - 1]];
+  const { label, vars, call } = DATA.pool[step.frames[step.frames.length - 1]];
+  if (step.event === "line") {
+    const made = DATA.calls[call], from = made && DATA.calls[made.parent];
+    return from && DATA.steps[made.start] === step ? ` \u00b7 ${from.label} calls ${label}` : "";
+  }
   const value = vars[vars.length - 1][1];
   const text = "ref" in value ? DATA.pool[step.heap[value.ref]].type : cut(value.text, 40);
-  return ` \u00b7 ${func} ${step.event.startsWith("Yield") ? "yields" : "returns"} ${text}`;
+  return ` \u00b7 ${label} ${step.event.startsWith("Yield") ? "yields" : "returns"} ${text}`;
 }
 
+const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+$("animate").checked = !calm;
+const pause = () => 1100 / (+$("speed").value || 1); // Between steps, in ms.
+
 function show(index) {
+  const last = current;
   current = Math.min(DATA.steps.length - 1, Math.max(0, index));
+  // Longer jumps are not animated: too much changes at once.
+  if (current !== last && motion) {
+    view.y = motion.endY;
+    motion = null;
+  }
+  const animated = $("animate").checked && Math.abs(current - last) === 1 && !drag && !$("diagram").hidden;
+  document.body.classList.toggle("animated", animated);
+  if (animated) startMotion(DATA.steps[last], DATA.steps[current], Math.min(700, pause() * 0.8));
+  else if (current !== last) view.y = keepInView();
   const step = DATA.steps[current], total = DATA.steps.length;
   $("slider").value = current + 1;
   $("where").textContent = `Step ${current + 1} of ${total}${describe(step)}`;
@@ -561,17 +1025,42 @@ function show(index) {
   $("call").textContent = step.call;
   $("first").disabled = $("prev").disabled = current === 0;
   $("next").disabled = $("last").disabled = current === total - 1;
-  const code = $("code"), old = code.querySelector(".now"), line = code.children[step.line - 1];
-  if (old) old.classList.remove("now");
+  const code = $("code"), line = code.children[step.line - 1];
   if (line) {
-    line.classList.add("now");
+    const bar = code.lastElementChild;
+    bar.hidden = false;
+    bar.style.width = line.offsetWidth + "px";
+    bar.style.height = line.offsetHeight + "px";
+    bar.style.transform = `translateY(${line.offsetTop}px)`;
     const space = line.offsetHeight * 2;
     if (line.offsetTop < code.scrollTop + space) code.scrollTop = line.offsetTop - space;
     else if (line.offsetTop + space > code.scrollTop + code.clientHeight)
       code.scrollTop = line.offsetTop + space - code.clientHeight;
   }
   drawLocals(step);
+  drawTree(animated);
   redraw();
+}
+
+let timer = null; // Set while playing.
+function play(on) {
+  clearTimeout(timer);
+  timer = null;
+  const end = DATA.steps.length - 1;
+  if (on) {
+    if (current === end) show(0);
+    const next = () => {
+      show(current + 1);
+      if (current === end) play(false);
+      else timer = setTimeout(next, pause());
+    };
+    timer = setTimeout(next, pause() / 2);
+  }
+  $("play").textContent = on ? "Pause" : "Play";
+}
+function go(index) {
+  play(false);
+  show(index);
 }
 
 function openPanel(name) {
@@ -581,24 +1070,46 @@ function openPanel(name) {
   $("tools").style.visibility = name === "diagram" ? "" : "hidden";
 }
 
-$("first").onclick = () => show(0);
-$("prev").onclick = () => show(current - 1);
-$("next").onclick = () => show(current + 1);
-$("last").onclick = () => show(DATA.steps.length - 1);
+$("first").onclick = () => go(0);
+$("prev").onclick = () => go(current - 1);
+$("play").onclick = () => play(!timer);
+$("play").disabled = DATA.steps.length === 1;
+$("next").onclick = () => go(current + 1);
+$("last").onclick = () => go(DATA.steps.length - 1);
 $("slider").max = DATA.steps.length;
 $("slider").disabled = DATA.steps.length === 1;
-$("slider").oninput = (event) => show(event.target.value - 1);
+$("slider").oninput = (event) => go(event.target.value - 1);
+$("lists").hidden = !asGraphs;
+$("lists").textContent = "Show as lists";
+$("lists").onclick = () => {
+  asGraphs = !asGraphs;
+  $("lists").textContent = asGraphs ? "Show as lists" : "Show as graph";
+  motion = null;
+  moved = {};
+  chooseHeaps();
+  measureRun();
+  homes = planHomes();
+  startView();
+  redraw();
+};
+$("animate").onchange = () => { if (motion) { motion = null; redraw(); } };
 $("in").onclick = () => zoom(1.2);
 $("out").onclick = () => zoom(1 / 1.2);
 $("fit").onclick = fit;
-$("reset").onclick = () => { moved = {}; movedFrames = {}; homes = planHomes(); startView(); redraw(); };
+$("reset").onclick = () => { motion = null; moved = {}; movedFrames = {}; homes = planHomes(); startView(); redraw(); };
 for (const tab of document.querySelectorAll("[role=tab]")) tab.onclick = () => openPanel(tab.dataset.panel);
 window.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const tag = event.target.tagName;
+  if (tag === "SELECT") return;
+  if (event.key === " " && tag !== "BUTTON" && tag !== "INPUT" && DATA.steps.length > 1) {
+    event.preventDefault();
+    return play(!timer);
+  }
   const target = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: DATA.steps.length - 1 }[event.key];
   if (target === undefined) return;
   event.preventDefault();
-  show(target);
+  go(target);
 });
 
 $("summary").textContent = DATA.summary;

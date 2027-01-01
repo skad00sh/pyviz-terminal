@@ -19,8 +19,11 @@ EXCLUDED_LOCALS = {"__builtins__", "__name__"}
 MAX_FRAMES = 20
 MAX_OBJECTS = 200
 MAX_ITEMS = 12
+RETURNS = ("RETURN_VALUE", "RETURN_CONST")  # Instructions.
 RETURN_VALUE = "Return value"
 YIELD_VALUE = "Yielded value"
+# Fields that tell one node from another in a label such as TreeNode(9).
+NAMING_FIELDS = ("val", "value", "key", "name", "data")
 COMPREHENSIONS = {"<listcomp>", "<setcomp>", "<dictcomp>", "<genexpr>"}
 
 
@@ -117,6 +120,91 @@ def instance_fields(value):
     return fields
 
 
+def argument_text(value, limit=12):
+    """A value as it is shown in the label of a call."""
+    fields = instance_fields(value)
+    if fields is None:
+        text = short_repr(value)
+    else:
+        named = [fields[key] for key in NAMING_FIELDS if key in fields]
+        inner = short_repr(named[0]) if named else ""
+        text = f"{type(value).__name__}({inner})"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def call_label(frame):
+    """Describe a call the way it is written, such as fib(3)."""
+    code, name = frame.f_code, frame.f_code.co_name
+    names = list(code.co_varnames[: code.co_argcount + code.co_kwonlyargcount])
+    if names and names[0] in ("self", "cls"):
+        if name == "__init__":
+            name = type(frame.f_locals.get(names[0])).__name__
+        del names[0]
+    values = [
+        argument_text(frame.f_locals[key])
+        for key in names
+        if key in frame.f_locals
+    ]
+    return f"{name}({', '.join(values)})"
+
+
+class CallLog:
+    """Gives every function call of the traced code a number and a label.
+
+    Frames are told apart by id, because keeping them would also keep the
+    objects they hold alive.
+    """
+
+    GENERATOR = 0x20 | 0x80 | 0x200  # Code flags, including async ones.
+
+    def __init__(self):
+        self.calls = {}
+        self.count = 0
+
+    def start(self, frame):
+        code = frame.f_code
+        # Not a call: the program itself, a class body or a comprehension.
+        if not code.co_flags & 1 or code.co_name in COMPREHENSIONS:
+            self.calls.pop(id(frame), None)
+            return
+        known = self.calls.get(id(frame))
+        if known and known["code"] is code and code.co_flags & self.GENERATOR:
+            return  # A generator that continues.
+        caller = frame.f_back
+        while caller is not None and self.get(caller) is None:
+            caller = caller.f_back
+        self.count += 1
+        self.calls[id(frame)] = {
+            "code": code,
+            "call": self.count,
+            "caller": self.get(caller)["call"] if caller else None,
+            "label": call_label(frame),
+        }
+
+    def finish(self, frame):
+        """Forget a call, since a later one can get the same id."""
+        code = frame.f_code
+        instruction = opcode.opname[code.co_code[frame.f_lasti]]
+        # A generator also gets here at each yield, and goes on later.
+        if not code.co_flags & self.GENERATOR or instruction in RETURNS:
+            self.calls.pop(id(frame), None)
+
+    def get(self, frame):
+        known = self.calls.get(id(frame))
+        return known if known and known["code"] is frame.f_code else None
+
+    def describe(self, frame):
+        name = frame.f_code.co_name
+        if name == "<module>":
+            name = "Global frame"
+        known = self.get(frame) or {"call": None, "caller": None, "label": name}
+        return {
+            "func": name,
+            "function": f"{name}:{frame.f_code.co_firstlineno}",
+            **{key: known[key] for key in ("call", "caller", "label")},
+        }
+
+
 def snapshot_heap(frames):
     """Encode the variables of each frame and every object they reach.
 
@@ -150,10 +238,10 @@ def snapshot_heap(frames):
         return {"ref": object_id}
 
     encoded_frames = []
-    for name, variables in frames:
+    for about, variables in frames:
         encoded_frames.append(
             {
-                "func": name,
+                **about,
                 "vars": [(key, encode(value)) for key, value in variables],
             }
         )
@@ -207,12 +295,12 @@ def result_label(frame, value):
         # Python 3.13 has already moved on to the RESUME after the yield.
         # Closing an unfinished generator looks like yielding None.
         return None if value is None else YIELD_VALUE
-    if instruction in ("RETURN_VALUE", "RETURN_CONST"):
+    if instruction in RETURNS:
         return RETURN_VALUE
     return None
 
 
-def snapshot_stack(frame, result=None):
+def snapshot_stack(frame, calls, result=None):
     """Snapshot the user's call stack, outermost frame first.
 
     The result is a (label, value) pair to show in the innermost frame.
@@ -232,7 +320,6 @@ def snapshot_stack(frame, result=None):
 
     frames = []
     for index, item in enumerate(stack):
-        name = item.f_code.co_name
         variables = [
             (key, value)
             for key, value in item.f_locals.items()
@@ -242,9 +329,7 @@ def snapshot_stack(frame, result=None):
         ]
         if item is frame_now and result is not None:
             variables.append(result)
-        frames.append(
-            ("Global frame" if name == "<module>" else name, variables)
-        )
+        frames.append((calls.describe(item), variables))
     encoded_frames, heap = snapshot_heap(frames)
     return encoded_frames, heap, hidden
 
@@ -273,10 +358,13 @@ def trace_code(code, prelude="", make_call=None):
     run, and returns a function; only the steps of calling it are kept.
     """
     steps = []
+    calls = CallLog()
 
     def tracer(frame, event, arg):
         if frame.f_code.co_filename != USER_FILENAME:
             return None
+        if event == "call":
+            calls.start(frame)
         label = result_label(frame, arg) if event == "return" else None
         if event == "line" or label:
             if len(steps) >= MAX_STEPS:
@@ -303,7 +391,9 @@ def trace_code(code, prelude="", make_call=None):
                 locals_snapshot[key] = entry
             is_end = label and frame.f_code.co_name == "<module>"
             result = (label, arg) if label and not is_end else None
-            frames, heap, hidden_frames = snapshot_stack(frame, result)
+            frames, heap, hidden_frames = snapshot_stack(
+                frame, calls, result
+            )
             steps.append(
                 {
                     "lineno": frame.f_lineno,
@@ -317,6 +407,8 @@ def trace_code(code, prelude="", make_call=None):
                     "printed": printed.tell(),
                 }
             )
+        if event == "return":
+            calls.finish(frame)
         return tracer
 
     printed = io.StringIO()
