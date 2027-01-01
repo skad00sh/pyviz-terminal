@@ -3,11 +3,15 @@
 import json
 from pathlib import Path
 
+from pyviz_terminal.calls import is_recursive, pack_calls
+from pyviz_terminal.graphs import GraphFinder, without_graphs
+from pyviz_terminal.indexes import IndexFinder
+
 TEMPLATE = Path(__file__).with_name("viewer.html")
 MAX_LOCAL_ITEMS = 100
 
 
-def pack_steps(steps):
+def pack_steps(code, steps):
     """Shrink the steps for the page.
 
     Most frames and objects do not change from one step to the next, so each
@@ -46,9 +50,24 @@ def pack_steps(steps):
                 return [name, {"rows": rows, "hidden": len(items) - len(rows)}]
         return [name, {"text": entry["repr"]}]
 
-    packed = []
-    for step in steps:
+    def visible(variables):
+        # An object without fields, as in most solutions, only takes up space.
+        return [
+            (name, value)
+            for name, value in variables
+            if name != "self" or "ref" in value
+        ]
+
+    finder = IndexFinder(code)
+    graph_finder = GraphFinder(code, steps)
+    calls, shown = pack_calls(steps)
+    packed, graph_ids = [], {}
+    for step, views in zip(steps, shown):
         heap = step["heap"]
+        graphs = graph_finder.at(step)
+        for object_id in graphs:
+            key = graph_finder.key(step, object_id)
+            graph_ids[short_id(object_id, heap)] = graph_finder.summary[key]
         packed.append(
             {
                 "line": step["lineno"],
@@ -56,14 +75,18 @@ def pack_steps(steps):
                 "hidden": step["hidden_frames"],
                 "event": step["event"],
                 "printed": step["printed"],
+                "marks": [
+                    [name, short_id(object_id, heap), place]
+                    for name, object_id, place in finder.at(step)
+                ],
                 "frames": [
                     intern(
                         {
-                            "func": f["func"],
-                            "vars": pack_pairs(f["vars"], heap),
+                            **view,
+                            "vars": pack_pairs(visible(f["vars"]), heap),
                         }
                     )
-                    for f in step["frames"]
+                    for f, view in zip(step["frames"], views)
                 ],
                 "heap": {
                     short_id(object_id, heap): intern(
@@ -71,17 +94,28 @@ def pack_steps(steps):
                     )
                     for object_id, obj in heap.items()
                 },
+                # What replaces the heap while graphs are drawn as graphs.
+                "graphs": {
+                    short_id(object_id, heap): intern(graph)
+                    for object_id, graph in graphs.items()
+                },
+                "kept": [
+                    short_id(object_id, heap)
+                    for object_id in without_graphs(step, graphs)
+                ]
+                if graphs
+                else None,
                 "locals": [
                     intern(pack_local(name, entry))
                     for name, entry in step["locals"].items()
                 ],
             }
         )
-    return pool, packed
+    return pool, packed, calls, graph_ids
 
 
 def build_viewer(code, steps, output="", summary=None):
-    pool, packed = pack_steps(steps)
+    pool, packed, calls, graphs = pack_steps(code, steps)
     data = json.dumps(
         {
             "code": code.splitlines(),
@@ -89,6 +123,9 @@ def build_viewer(code, steps, output="", summary=None):
             "summary": summary or "",
             "pool": pool,
             "steps": packed,
+            "calls": calls,
+            "graphs": graphs,
+            "recursive": is_recursive(calls),
         }
     )
     # "<" is escaped so that no string can close the script element.

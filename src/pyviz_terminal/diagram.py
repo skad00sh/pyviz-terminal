@@ -254,7 +254,7 @@ class Diagram:
         for step in self.steps:
             for frame in step["frames"]:
                 key = (
-                    frame["func"],
+                    frame["label"],
                     tuple((n, v.get("text")) for n, v in frame["vars"]),
                 )
                 if key not in seen:
@@ -264,7 +264,7 @@ class Diagram:
 
     def frame_box(self, frame):
         rows = named_rows(frame["vars"], self.digits, "")
-        return Box(short(frame["func"], 24), rows)
+        return Box(short(frame["label"], 24), rows)
 
     # Positions
 

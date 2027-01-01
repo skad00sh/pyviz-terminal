@@ -150,8 +150,8 @@ class PanelsTest(unittest.TestCase):
         lines = plain(render_frames(step, Run(steps))).splitlines()
         self.assertEqual(lines[0], "Global frame")
         self.assertEqual(lines[1], "… 26 more calls")
-        self.assertRegex(lines[2], r"^f  n=4  a=→#\d+ list$")
-        self.assertEqual(lines[6], "f")
+        self.assertRegex(lines[2], r"^f\(4\)  n=4  a=→#\d+ list$")
+        self.assertEqual(lines[6], "f(0)")
         self.assertEqual(lines[7].split(), ["n", "0"])
 
     def test_title(self):
@@ -160,7 +160,7 @@ class PanelsTest(unittest.TestCase):
             plain([render_title(steps, i, Run(steps))]) for i in range(len(steps))
         ]
         self.assertEqual(titles[0], "Step 1 of 5")
-        self.assertEqual(titles[3], "Step 4 of 5 · f returns →#1 list")
+        self.assertEqual(titles[3], "Step 4 of 5 · f() returns →#1 list")
         self.assertEqual(titles[4], "Step 5 of 5 · finished")
 
     def test_code_follows_the_current_line(self):

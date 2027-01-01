@@ -37,7 +37,7 @@ class DrawingTest(unittest.TestCase):
         self.assertEqual(
             draw(diagram, 0),
             """\
-┌ rev ─────────────────────┐      ┌ #1 ListNode ─┐     ┌ #2 ListNode ─┐     ┌ #3 ListNode ─┐
+┌ rev(ListNode(1)) ────────┐      ┌ #1 ListNode ─┐     ┌ #2 ListNode ─┐     ┌ #3 ListNode ─┐
 │ self  Solution()         │      │ val   1      │     │ val   2      │     │ val   3      │
 │ head                     ●─────▶│ next         ●────▶│ next         ●────▶│ next  None   │
 └──────────────────────────┘      └──────────────┘     └──────────────┘     └──────────────┘""".splitlines(),

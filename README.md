@@ -63,9 +63,28 @@ streamlit run src/streamlit_app.py
 ```
 ![Web version, stepping through a tree problem](screenshots/web_tree.jpg)
 
-Step with the buttons, the slider or the arrow keys. Drag boxes to rearrange
-them, drag the background to pan, and pinch or Ctrl/Cmd + scroll to zoom. Your
-arrangement is kept while you step.
+Press Play (or `Space`) to run through the steps at the speed you choose, or step
+with the buttons, the slider or the arrow keys. Arrows glide to their new target,
+changed values flash, and list items slide when they change places. Untick
+Animate to turn this off.
+
+Variables used as positions in a list, such as `i` in `nums[i]` or the ends of a
+binary search, are marked below the list while their function is running. Strings
+are not drawn as lists, so positions in them are not marked.
+
+Each call shows its arguments, such as `fib(3)`, and is drawn below the call that
+made it, joined by an arrow. What a call returned stays in its caller until the
+next line. Recursive code also gets a call tree, which grows as calls are made;
+click a call to go to the step where it starts.
+
+Adjacency lists, such as `graph = [[1,2],[3],[3],[]]` or a dict of neighbors, are
+drawn as nodes and edges, with the current node and its neighbor marked and
+visited nodes filled in. Python has no graph type, so this depends on how the code
+uses the list. "Show as lists" switches to the plain lists. A list of edges is
+only drawn as a graph once the code has built an adjacency list from it.
+
+Drag boxes to rearrange them, drag the background to pan, and pinch or Ctrl/Cmd +
+scroll to zoom. Your arrangement is kept while you step.
 
 ## LeetCode input
 Both versions accept a test case the way LeetCode shows it:

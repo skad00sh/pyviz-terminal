@@ -8,6 +8,7 @@ from pathlib import Path
 from pyviz_terminal.app import trace_code
 from pyviz_terminal.leetcode import trace_problem
 from pyviz_terminal.viewer import build_viewer
+from tests.graph_programs import COURSES, DIJKSTRA, PATHS
 from tests.programs import (
     LIST_NODE,
     LRU_CACHE,
@@ -37,7 +38,8 @@ class ViewerTest(unittest.TestCase):
                 timeout=60,
             )
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-        return json.loads(result.stdout)
+        self.pages = json.loads(result.stdout)
+        return self.pages["graph"]
 
     def view_code(self, code):
         return self.view(code, *trace_code(code))
@@ -109,12 +111,67 @@ class ViewerTest(unittest.TestCase):
         self.assertGreaterEqual(len(inner), 2)
         self.assertTrue(min(ends) < min(inner) <= max(inner) < max(ends))
 
+    def test_swapped_items_slide_and_indexes_are_marked(self):
+        code = solution(
+            "moveZeroes(self, nums)",
+            "slow = 0\nfor fast in range(len(nums)):\n"
+            "    if nums[fast]:\n"
+            "        nums[slow], nums[fast] = nums[fast], nums[slow]\n"
+            "        slow += 1",
+        )
+        view = self.view(code, *trace_problem(code, "[0,1,0,3]"))
+        self.assertEqual(
+            view["slides"],
+            [["list", [[0, 1], [1, 0]]], ["list", [[1, 3], [3, 1]]]],
+        )
+        marks = [dict(step["marks"]) for step in view["steps"]]
+        self.assertIn({"slow": 1, "fast": 3}, marks)
+
+    def test_only_moved_items_slide(self):
+        # Copying an item or adding one is not a move; removing the first is.
+        view = self.view_code(
+            "a = [1, 2, 3]\na[0] = a[1]\na.append(9)\na.pop(0)\nx = 1\n"
+        )
+        self.assertEqual(view["slides"], [["list", [[1, 2], [2, 3]]]])
+
+    def test_recursion_shows_who_calls_whom(self):
+        code = solution(
+            "fib(self, n)",
+            "if n < 2:\n    return n\n"
+            "return self.fib(n - 1) + self.fib(n - 2)",
+        )
+        view = self.view(code, *trace_problem(code, "4"))
+        self.assertEqual(len(view["tree"]), 9)
+        titles = " ".join(step["title"] for step in view["steps"])
+        self.assertIn("fib(4) calls fib(3)", titles)
+        self.assertIn("fib(3) returns 2", titles)
+        self.assertEqual(self.view_code("def f():\n    return 1\nf()\n")["tree"], [])
+
+    def test_graphs_can_also_be_shown_as_lists(self):
+        ring = [[(i - 1) % 12, (i + 1) % 12] for i in range(12)]
+        for code, text in (
+            (PATHS, "[[1,2],[0,3],[0,3,4],[1,2,5],[2,5],[3,4]], 0"),
+            (PATHS, f"{ring}, 3"),
+            (PATHS, "[[1],[0],[],[],[],[]], 0"),
+            (COURSES, "5, [[1,0],[2,0],[3,1],[3,2],[4,3]]"),
+            (DIJKSTRA, "[[2,1,1],[2,3,4],[1,3,2],[3,4,1]], 4, 2"),
+        ):
+            with self.subTest(text):
+                view = self.view(code, *trace_problem(code, text))
+                self.assertEqual(len(view["graphs"]), 1)
+                self.assertLess(view["graphs"][0]["w"], 700)
+                lists = self.pages["lists"]
+                self.assertEqual(lists["graphs"], [])
+                self.assertGreater(len(lists["objects"]), len(view["objects"]))
+        self.view_code("a = [[1], [0]]\nx = 1\n")
+        self.assertNotIn("lists", self.pages)
+
     def test_returns_and_output_are_shown_step_by_step(self):
         view = self.view_code(
             "def f():\n    print('\U0001f600 a')\n    return 42\nf()\nprint('b')\n"
         )
         titles = [step["title"] for step in view["steps"]]
-        self.assertEqual(sum("f returns 42" in t for t in titles), 1)
+        self.assertEqual(sum("f() returns 42" in t for t in titles), 1)
         self.assertIn("finished", titles[-1])
         outputs = list(dict.fromkeys(s["output"] for s in view["steps"]))
         self.assertEqual(outputs, ["", "\U0001f600 a\n", "\U0001f600 a\nb"])
